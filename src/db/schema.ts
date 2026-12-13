@@ -1,0 +1,110 @@
+import { relations } from 'drizzle-orm';
+import {
+  boolean,
+  doublePrecision,
+  index,
+  integer,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').notNull().unique(),
+  name: text('name').notNull().default(''),
+  email: text('email').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  role: text('role').notNull().default('motorista'),
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const bulletins = pgTable(
+  'bulletins',
+  {
+    id: text('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    bulletinNumber: text('bulletin_number').notNull(),
+    date: text('date').notNull(),
+    status: text('status').notNull().default('rascunho'),
+    plate: text('plate').notNull().default(''),
+    model: text('model').notNull().default(''),
+    color: text('color').notNull().default(''),
+    year: text('year').notNull().default(''),
+    currentKm: doublePrecision('current_km').notNull().default(0),
+    driverName: text('driver_name').notNull().default(''),
+    sector: text('sector').notNull().default(''),
+    fuelInitial: doublePrecision('fuel_initial').notNull().default(50),
+    fuelFinal: doublePrecision('fuel_final').notNull().default(50),
+    refueled: boolean('refueled').notNull().default(false),
+    refueledLiters: doublePrecision('refueled_liters').notNull().default(0),
+    tiresJson: text('tires_json').notNull().default('{}'),
+    checklistJson: text('checklist_json').notNull().default('{}'),
+    observations: text('observations').notNull().default(''),
+    fleetManagerSignature: text('fleet_manager_signature').notNull().default(''),
+    fleetReleased: text('fleet_released').notNull().default('pendente'),
+    notReleasedReason: text('not_released_reason').notNull().default(''),
+    residenceAddress: text('residence_address').notNull().default(''),
+    residenceDepartureTime: text('residence_departure_time').notNull().default(''),
+    residenceDepartureKm: doublePrecision('residence_departure_km').notNull().default(0),
+    companyArrivalTime: text('company_arrival_time').notNull().default(''),
+    companyArrivalKm: doublePrecision('company_arrival_km').notNull().default(0),
+    team: text('team').notNull().default(''),
+    driverSignature: text('driver_signature').notNull().default(''),
+    additionalObservations: text('additional_observations').notNull().default(''),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_bulletins_user_date').on(table.userId, table.date)]
+);
+
+export const trips = pgTable(
+  'trips',
+  {
+    id: text('id').primaryKey(),
+    bulletinId: text('bulletin_id')
+      .references(() => bulletins.id, { onDelete: 'cascade' })
+      .notNull(),
+    orderIndex: integer('order_index').notNull().default(1),
+    destination: text('destination').notNull(),
+    serviceOrderNumber: text('service_order_number').notNull().default(''),
+    departureTime: text('departure_time').notNull().default(''),
+    departureKm: doublePrecision('departure_km').notNull().default(0),
+    arrivalTime: text('arrival_time').notNull().default(''),
+    arrivalKm: doublePrecision('arrival_km').notNull().default(0),
+    serviceExecuted: text('service_executed').notNull().default(''),
+    nextDepartureTime: text('next_departure_time').notNull().default(''),
+    roadConditionSummary: text('road_condition_summary').notNull().default(''),
+    roadConditionSeverity: text('road_condition_severity').notNull().default('desconhecido'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_trips_bulletin_order').on(table.bulletinId, table.orderIndex)]
+);
+
+export const usersRelations = relations(users, ({ many }) => ({
+  bulletins: many(bulletins),
+}));
+
+export const bulletinsRelations = relations(bulletins, ({ one, many }) => ({
+  owner: one(users, {
+    fields: [bulletins.userId],
+    references: [users.id],
+  }),
+  trips: many(trips),
+}));
+
+export const tripsRelations = relations(trips, ({ one }) => ({
+  bulletin: one(bulletins, {
+    fields: [trips.bulletinId],
+    references: [bulletins.id],
+  }),
+}));
+
+export type UserRow = typeof users.$inferSelect;
+export type BulletinRow = typeof bulletins.$inferSelect;
+export type TripRow = typeof trips.$inferSelect;

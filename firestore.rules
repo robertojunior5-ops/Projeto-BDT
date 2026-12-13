@@ -1,0 +1,305 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Primitive Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'sector', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'sector', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.sector is string && data.sector.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBulletin(data) {
+      return data.keys().hasAll([
+          'ownerId', 'bulletinNumber', 'date', 'status', 'plate', 'model', 'color', 'year',
+          'currentKm', 'driverName', 'sector', 'fuelInitial', 'fuelFinal', 'refueled',
+          'refueledLiters', 'tires', 'checklist', 'observations', 'fleetManagerSignature',
+          'fleetReleased', 'notReleasedReason', 'residenceAddress', 'residenceDepartureTime',
+          'residenceDepartureKm', 'companyArrivalTime', 'companyArrivalKm', 'team',
+          'driverSignature', 'additionalObservations', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'bulletinNumber', 'date', 'status', 'plate', 'model', 'color', 'year',
+          'currentKm', 'driverName', 'sector', 'fuelInitial', 'fuelFinal', 'refueled',
+          'refueledLiters', 'tires', 'checklist', 'observations', 'fleetManagerSignature',
+          'fleetReleased', 'notReleasedReason', 'residenceAddress', 'residenceDepartureTime',
+          'residenceDepartureKm', 'companyArrivalTime', 'companyArrivalKm', 'team',
+          'driverSignature', 'additionalObservations', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.bulletinNumber is string && data.bulletinNumber.size() >= 1 && data.bulletinNumber.size() <= 40
+        && data.date is string && data.date.size() >= 8 && data.date.size() <= 20 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.status in ['rascunho', 'finalizado']
+        && data.plate is string && data.plate.size() <= 16
+        && data.model is string && data.model.size() <= 80
+        && data.color is string && data.color.size() <= 40
+        && data.year is string && data.year.size() <= 10
+        && data.currentKm is number && data.currentKm >= 0 && data.currentKm <= 9999999
+        && data.driverName is string && data.driverName.size() <= 120
+        && data.sector is string && data.sector.size() <= 80
+        && data.fuelInitial is number && data.fuelInitial >= 0 && data.fuelInitial <= 100
+        && data.fuelFinal is number && data.fuelFinal >= 0 && data.fuelFinal <= 100
+        && data.refueled is bool
+        && data.refueledLiters is number && data.refueledLiters >= 0 && data.refueledLiters <= 2000
+        && data.tires is map && data.tires.size() <= 25 && data.tires.values().hasOnly(['S', 'N', 'A', 'OK', ''])
+        && data.checklist is map && data.checklist.size() <= 80 && data.checklist.values().hasOnly(['S', 'N', 'A', ''])
+        && data.observations is string && data.observations.size() <= 1200
+        && data.fleetManagerSignature is string && data.fleetManagerSignature.size() <= 120
+        && data.fleetReleased in ['pendente', 'liberado', 'nao_liberado']
+        && data.notReleasedReason is string && data.notReleasedReason.size() <= 400
+        && data.residenceAddress is string && data.residenceAddress.size() <= 240
+        && data.residenceDepartureTime is string && data.residenceDepartureTime.size() <= 10
+        && data.residenceDepartureKm is number && data.residenceDepartureKm >= 0 && data.residenceDepartureKm <= 9999999
+        && data.companyArrivalTime is string && data.companyArrivalTime.size() <= 10
+        && data.companyArrivalKm is number && data.companyArrivalKm >= 0 && data.companyArrivalKm <= 9999999
+        && data.team is string && data.team.size() <= 160
+        && data.driverSignature is string && data.driverSignature.size() <= 120
+        && data.additionalObservations is string && data.additionalObservations.size() <= 1200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTrip(data, bulletinId) {
+      return data.keys().hasAll([
+          'ownerId', 'bulletinId', 'orderIndex', 'destination', 'serviceOrderNumber',
+          'departureTime', 'departureKm', 'arrivalTime', 'arrivalKm', 'serviceExecuted',
+          'nextDepartureTime', 'roadConditionSummary', 'roadConditionSeverity',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'bulletinId', 'orderIndex', 'destination', 'serviceOrderNumber',
+          'departureTime', 'departureKm', 'arrivalTime', 'arrivalKm', 'serviceExecuted',
+          'nextDepartureTime', 'roadConditionSummary', 'roadConditionSeverity',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.bulletinId)
+        && data.bulletinId == bulletinId
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 200
+        && data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 240
+        && data.serviceOrderNumber is string && data.serviceOrderNumber.size() <= 40
+        && data.departureTime is string && data.departureTime.size() <= 10
+        && data.departureKm is number && data.departureKm >= 0 && data.departureKm <= 9999999
+        && data.arrivalTime is string && data.arrivalTime.size() <= 10
+        && data.arrivalKm is number && data.arrivalKm >= 0 && data.arrivalKm <= 9999999
+        && data.serviceExecuted is string && data.serviceExecuted.size() <= 300
+        && data.nextDepartureTime is string && data.nextDepartureTime.size() <= 10
+        && data.roadConditionSummary is string && data.roadConditionSummary.size() <= 400
+        && data.roadConditionSeverity in ['livre', 'moderado', 'critico', 'desconhecido']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoadBookmark(data) {
+      return data.keys().hasAll(['ownerId', 'corridorName', 'highwayCode', 'cityRegion', 'lat', 'lon', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'corridorName', 'highwayCode', 'cityRegion', 'lat', 'lon', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.corridorName is string && data.corridorName.size() >= 1 && data.corridorName.size() <= 120
+        && data.highwayCode is string && data.highwayCode.size() <= 40
+        && data.cityRegion is string && data.cityRegion.size() >= 1 && data.cityRegion.size() <= 80
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lon is number && data.lon >= -180 && data.lon <= 180
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'sector', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /bulletins/{bulletinId} {
+      allow get: if isValidId(bulletinId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(bulletinId)
+        && isValidBulletin(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(bulletinId)
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'finalizado'
+        && isValidBulletin(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Edit draft checklist and trip header fields
+          (
+            incoming().status == 'rascunho'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'bulletinNumber', 'date', 'plate', 'model', 'color', 'year', 'currentKm',
+              'driverName', 'sector', 'fuelInitial', 'fuelFinal', 'refueled', 'refueledLiters',
+              'tires', 'checklist', 'observations', 'fleetManagerSignature', 'fleetReleased',
+              'notReleasedReason', 'residenceAddress', 'residenceDepartureTime',
+              'residenceDepartureKm', 'companyArrivalTime', 'companyArrivalKm', 'team',
+              'driverSignature', 'additionalObservations', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Finalize BDT (terminal state lock)
+          (
+            incoming().status == 'finalizado'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'fuelFinal', 'fleetManagerSignature', 'fleetReleased',
+              'notReleasedReason', 'driverSignature', 'additionalObservations', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(bulletinId)
+        && isVerifiedUser()
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'finalizado';
+
+      match /trips/{tripId} {
+        allow get: if isValidId(bulletinId)
+          && isValidId(tripId)
+          && isSignedIn()
+          && exists(/databases/$(database)/documents/bulletins/$(bulletinId))
+          && get(/databases/$(database)/documents/bulletins/$(bulletinId)).data.ownerId == request.auth.uid;
+        allow list: if isValidId(bulletinId)
+          && isSignedIn()
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/bulletins/$(bulletinId))
+          && get(/databases/$(database)/documents/bulletins/$(bulletinId)).data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(bulletinId)
+          && isValidId(tripId)
+          && isValidTrip(incoming(), bulletinId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/bulletins/$(bulletinId))
+          && get(/databases/$(database)/documents/bulletins/$(bulletinId)).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/bulletins/$(bulletinId)).data.status != 'finalizado';
+        allow update: if isVerifiedUser()
+          && isValidId(bulletinId)
+          && isValidId(tripId)
+          && isValidTrip(incoming(), bulletinId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().bulletinId == existing().bulletinId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/bulletins/$(bulletinId))
+          && get(/databases/$(database)/documents/bulletins/$(bulletinId)).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/bulletins/$(bulletinId)).data.status != 'finalizado'
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'orderIndex', 'destination', 'serviceOrderNumber', 'departureTime',
+              'departureKm', 'arrivalTime', 'arrivalKm', 'serviceExecuted',
+              'nextDepartureTime', 'roadConditionSummary', 'roadConditionSeverity', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(bulletinId)
+          && isValidId(tripId)
+          && isVerifiedUser()
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/bulletins/$(bulletinId))
+          && get(/databases/$(database)/documents/bulletins/$(bulletinId)).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/bulletins/$(bulletinId)).data.status != 'finalizado';
+      }
+    }
+
+    match /roadBookmarks/{bookmarkId} {
+      allow get: if isValidId(bookmarkId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(bookmarkId)
+        && isValidRoadBookmark(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(bookmarkId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+  }
+}

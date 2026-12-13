@@ -1,6 +1,13 @@
 import React from 'react';
 import { Download, FileJson, Printer, X } from 'lucide-react';
-import { CHECKLIST_SECTIONS, TIRE_COLUMNS, TIRE_ROWS } from '../data/bdtSchema';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import {
+  CHECKLIST_SECTIONS,
+  TIRE_COLUMNS,
+  TIRE_ROWS,
+  VEHICLE_PHOTO_VIEWS,
+} from '../data/bdtSchema';
 import type { BulletinTrip, TrafficBulletin } from '../types';
 
 interface BdtReportModalProps {
@@ -78,6 +85,29 @@ function buildStandaloneHtmlReport(bulletin: TrafficBulletin, trips: BulletinTri
           )
           .join('');
 
+  const attachedPhotos = VEHICLE_PHOTO_VIEWS.map((view) => ({
+    ...view,
+    src: bulletin.vehiclePhotos?.[view.key] || '',
+  })).filter((item) => item.src.length > 0);
+
+  const photosHtml =
+    attachedPhotos.length === 0
+      ? ''
+      : `
+      <h2>Registro Fotográfico de Lataria e Perímetro</h2>
+      <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:12px;">
+        ${attachedPhotos
+          .map(
+            (item) => `
+          <div style="border:1px solid #cbd5e1;padding:6px;break-inside:avoid;">
+            <div style="font-size:11px;font-weight:700;margin-bottom:4px;color:#0B3B66;">${escapeHtml(item.label)}</div>
+            <img src="${escapeHtml(item.src)}" alt="${escapeHtml(item.label)}" style="width:100%;max-height:170px;object-fit:contain;background:#f8fafc;" />
+          </div>
+        `
+          )
+          .join('')}
+      </div>`;
+
   return `<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -119,6 +149,8 @@ function buildStandaloneHtmlReport(bulletin: TrafficBulletin, trips: BulletinTri
     <div class="box"><span class="label">Setor</span><span class="val">${escapeHtml(bulletin.sector || '—')}</span></div>
     <div class="box"><span class="label">Combustível</span><span class="val">Ini: ${escapeHtml(bulletin.fuelInitial)}% · Fin: ${escapeHtml(bulletin.fuelFinal)}% (${bulletin.refueled ? `${escapeHtml(bulletin.refueledLiters)} L` : 'Sem abast.'})</span></div>
   </div>
+
+  ${photosHtml}
 
   <h2>Pneus / Rodas (S = OK | N = Não existente | A = Avariado)</h2>
   <table>
@@ -182,6 +214,319 @@ function buildStandaloneHtmlReport(bulletin: TrafficBulletin, trips: BulletinTri
 </html>`;
 }
 
+function getLastTableY(doc: jsPDF, fallbackY: number): number {
+  const withTable = doc as unknown as { lastAutoTable?: { finalY?: number } };
+  return typeof withTable.lastAutoTable?.finalY === 'number'
+    ? withTable.lastAutoTable.finalY
+    : fallbackY;
+}
+
+function downloadSingleBulletinPdf(bulletin: TrafficBulletin, trips: BulletinTrip[]) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 12;
+
+  // Page 1: Checklist de Inspeção Veicular
+  doc.setTextColor(11, 59, 102);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text('CHECK LIST DE INSPEÇÃO VEICULAR — USO DIÁRIO', margin, 14);
+
+  doc.setTextColor(71, 85, 105);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text('IATR Gestão em Frotas · Boletim Diário de Tráfego', margin, 19);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  doc.text(`BDT Nº: ${bulletin.bulletinNumber}`, pageWidth - margin, 14, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    `Data: ${bulletin.date} · Status: ${bulletin.status === 'finalizado' ? 'Finalizado' : 'Rascunho'}`,
+    pageWidth - margin,
+    19,
+    { align: 'right' }
+  );
+
+  doc.setDrawColor(11, 59, 102);
+  doc.setLineWidth(0.5);
+  doc.line(margin, 22, pageWidth - margin, 22);
+
+  autoTable(doc, {
+    startY: 25,
+    margin: { left: margin, right: margin },
+    theme: 'grid',
+    styles: { fontSize: 8, cellPadding: 2, textColor: [15, 23, 42] },
+    body: [
+      [
+        `Placa: ${bulletin.plate || '—'}`,
+        `Modelo: ${bulletin.model || '—'}`,
+        `Cor / Ano: ${bulletin.color || '—'} / ${bulletin.year || '—'}`,
+        `KM Atual: ${bulletin.currentKm} km`,
+      ],
+      [
+        { content: `Motorista / Condutor: ${bulletin.driverName || '—'}`, colSpan: 2 },
+        `Setor: ${bulletin.sector || '—'}`,
+        `Combustível: ${bulletin.fuelInitial}% → ${bulletin.fuelFinal}% ${bulletin.refueled ? `(+${bulletin.refueledLiters}L)` : ''}`,
+      ],
+    ],
+  });
+
+  let cursorY = getLastTableY(doc, 42) + 5;
+  doc.setTextColor(11, 59, 102);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.text('Pneus / Rodas (S = OK | N = Não existente | A = Avariado)', margin, cursorY);
+
+  autoTable(doc, {
+    startY: cursorY + 2,
+    margin: { left: margin, right: margin },
+    head: [['Item', ...TIRE_COLUMNS.map((c) => c.label)]],
+    body: TIRE_ROWS.map((row) => [
+      row.label,
+      ...TIRE_COLUMNS.map((col) => bulletin.tires[`${row.id}_${col.key}`] || '—'),
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 1.6, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [241, 245, 249], textColor: [30, 41, 59], fontStyle: 'bold' },
+    columnStyles: {
+      1: { halign: 'center' },
+      2: { halign: 'center' },
+      3: { halign: 'center' },
+      4: { halign: 'center' },
+      5: { halign: 'center' },
+    },
+  });
+
+  cursorY = getLastTableY(doc, cursorY + 22) + 5;
+
+  for (const sec of CHECKLIST_SECTIONS) {
+    if (cursorY > pageHeight - 36) {
+      doc.addPage();
+      cursorY = 14;
+    }
+
+    autoTable(doc, {
+      startY: cursorY,
+      margin: { left: margin, right: margin },
+      head: [[sec.title, 'Status']],
+      body: sec.items.map((item) => [item.label, bulletin.checklist[item.id] || '—']),
+      styles: { fontSize: 7.5, cellPadding: 1.4, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [11, 59, 102], textColor: [255, 255, 255], fontStyle: 'bold' },
+      columnStyles: { 1: { halign: 'center', cellWidth: 16, fontStyle: 'bold' } },
+    });
+
+    cursorY = getLastTableY(doc, cursorY + 18) + 3.5;
+  }
+
+  if (cursorY > pageHeight - 40) {
+    doc.addPage();
+    cursorY = 14;
+  }
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: margin, right: margin },
+    theme: 'grid',
+    styles: { fontSize: 8, cellPadding: 2, textColor: [15, 23, 42] },
+    body: [
+      [
+        {
+          content: `Observações / Avarias Encontradas: ${bulletin.observations || 'Nenhuma observação registrada.'}`,
+          colSpan: 2,
+        },
+      ],
+      [
+        `Assinatura do Gestor da Frota: ${bulletin.fleetManagerSignature || '—'}`,
+        `Uso da Frota: ${formatReleaseLabel(bulletin.fleetReleased)}${
+          bulletin.fleetReleased === 'nao_liberado' && bulletin.notReleasedReason
+            ? ` — ${bulletin.notReleasedReason}`
+            : ''
+        }`,
+      ],
+    ],
+  });
+
+  const attachedPhotos = VEHICLE_PHOTO_VIEWS.map((view) => ({
+    ...view,
+    src: bulletin.vehiclePhotos?.[view.key] || '',
+  })).filter((item) => item.src.length > 0);
+
+  if (attachedPhotos.length > 0) {
+    cursorY = getLastTableY(doc, cursorY + 20) + 7;
+    if (cursorY > pageHeight - 70) {
+      doc.addPage();
+      cursorY = 14;
+    }
+
+    doc.setTextColor(11, 59, 102);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('Registro Fotográfico de Lataria e Perímetro', margin, cursorY);
+    cursorY += 4;
+
+    const cardWidth = (pageWidth - margin * 2 - 6) / 2;
+    const cardHeight = 46;
+
+    attachedPhotos.forEach((photo, idx) => {
+      const col = idx % 2;
+      if (col === 0 && cursorY + cardHeight > pageHeight - 16) {
+        doc.addPage();
+        cursorY = 14;
+      }
+      const x = margin + col * (cardWidth + 6);
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(x, cursorY, cardWidth, cardHeight);
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.text(photo.label, x + 2.5, cursorY + 5);
+
+      try {
+        const format = photo.src.startsWith('data:image/png')
+          ? 'PNG'
+          : photo.src.startsWith('data:image/webp')
+          ? 'WEBP'
+          : 'JPEG';
+        doc.addImage(photo.src, format, x + 2.5, cursorY + 7, cardWidth - 5, cardHeight - 9.5);
+      } catch {
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(100, 116, 139);
+        doc.text('Imagem anexada (visualização no sistema)', x + 3, cursorY + 24);
+      }
+
+      if (col === 1 || idx === attachedPhotos.length - 1) {
+        cursorY += cardHeight + 4;
+      }
+    });
+  }
+
+  // Page 2: Registro dos Deslocamentos do Dia
+  doc.addPage();
+  doc.setTextColor(11, 59, 102);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text('REGISTRO DOS DESLOCAMENTOS DO DIA', margin, 14);
+
+  const totalDistanceKm = trips.reduce((sum, t) => {
+    if (t.arrivalKm > t.departureKm && t.departureKm >= 0) {
+      return sum + (t.arrivalKm - t.departureKm);
+    }
+    return sum;
+  }, 0);
+
+  doc.setTextColor(71, 85, 105);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(
+    `BDT Nº ${bulletin.bulletinNumber} · Total percorrido: ${totalDistanceKm} km`,
+    pageWidth - margin,
+    14,
+    { align: 'right' }
+  );
+
+  doc.setDrawColor(11, 59, 102);
+  doc.setLineWidth(0.5);
+  doc.line(margin, 17, pageWidth - margin, 17);
+
+  autoTable(doc, {
+    startY: 21,
+    margin: { left: margin, right: margin },
+    head: [['Endereço Residência', 'Hora Saída', 'KM Saída', 'Chegada Empresa', 'KM Chegada']],
+    body: [
+      [
+        bulletin.residenceAddress || '—',
+        bulletin.residenceDepartureTime || '—',
+        String(bulletin.residenceDepartureKm),
+        bulletin.companyArrivalTime || '—',
+        String(bulletin.companyArrivalKm),
+      ],
+    ],
+    styles: { fontSize: 7.5, cellPadding: 2, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [241, 245, 249], textColor: [30, 41, 59], fontStyle: 'bold' },
+  });
+
+  cursorY = getLastTableY(doc, 38) + 5;
+
+  const tripRows =
+    trips.length === 0
+      ? [['Nenhum deslocamento registrado neste boletim.', '—', '—', '—', '—', '—', '—', '—', '—']]
+      : trips.map((t) => [
+          t.destination,
+          t.serviceOrderNumber || '—',
+          t.departureTime || '—',
+          String(t.departureKm),
+          t.arrivalTime || '—',
+          String(t.arrivalKm),
+          t.serviceExecuted || '—',
+          t.nextDepartureTime || '—',
+          `${formatSeverityLabel(t.roadConditionSeverity)}${
+            t.roadConditionSummary ? ` — ${t.roadConditionSummary}` : ''
+          }`,
+        ]);
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: margin, right: margin },
+    head: [
+      [
+        'Destino',
+        'Nº O.S.',
+        'Saída',
+        'KM Part.',
+        'Chegada',
+        'KM Cheg.',
+        'Serviço Executado',
+        'Hora Saída',
+        'Condição da Via',
+      ],
+    ],
+    body: tripRows,
+    styles: { fontSize: 7, cellPadding: 1.6, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [11, 59, 102], textColor: [255, 255, 255], fontStyle: 'bold' },
+  });
+
+  cursorY = getLastTableY(doc, cursorY + 25) + 5;
+  if (cursorY > pageHeight - 36) {
+    doc.addPage();
+    cursorY = 14;
+  }
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: margin, right: margin },
+    theme: 'grid',
+    styles: { fontSize: 8, cellPadding: 2, textColor: [15, 23, 42] },
+    body: [
+      [
+        `Motorista / Condutor: ${bulletin.driverSignature || bulletin.driverName || '—'}`,
+        `Equipe: ${bulletin.team || '—'}`,
+      ],
+      [
+        {
+          content: `Demais Observações: ${bulletin.additionalObservations || 'Nenhuma observação adicional.'}`,
+          colSpan: 2,
+        },
+      ],
+      ...(bulletin.updatedByName
+        ? [
+            [
+              {
+                content: `Registro / Última Alteração: ${bulletin.updatedByName}${
+                  bulletin.updatedByEmail ? ` (${bulletin.updatedByEmail})` : ''
+                }`,
+                colSpan: 2,
+              },
+            ],
+          ]
+        : []),
+    ],
+  });
+
+  const safeNum = (bulletin.bulletinNumber || 'BDT').replace(/[^a-zA-Z0-9_-]/g, '_');
+  doc.save(`${safeNum}_${bulletin.date}.pdf`);
+}
+
 export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps) {
   const triggerDownload = (content: string, filename: string, mimeType: string) => {
     const blob = new Blob([content], { type: mimeType });
@@ -205,6 +550,10 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
     const safeNum = (bulletin.bulletinNumber || 'BDT').replace(/[^a-zA-Z0-9_-]/g, '_');
     const payload = JSON.stringify({ bulletin, trips }, null, 2);
     triggerDownload(payload, `${safeNum}_${bulletin.date}.json`, 'application/json;charset=utf-8');
+  };
+
+  const handleSavePdf = () => {
+    downloadSingleBulletinPdf(bulletin, trips);
   };
 
   const totalDistanceKm = trips.reduce((sum, t) => {
@@ -254,7 +603,7 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
 
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handleSavePdf}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B3B66] text-white rounded-md hover:bg-[#082D4F] transition-colors whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -335,6 +684,34 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
                 </span>
               </div>
             </div>
+
+            {VEHICLE_PHOTO_VIEWS.some((v) => Boolean(bulletin.vehiclePhotos?.[v.key])) && (
+              <div>
+                <h4 className="text-xs font-bold text-[#0B3B66] mb-1.5">
+                  Registro Fotográfico de Lataria e Perímetro
+                </h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {VEHICLE_PHOTO_VIEWS.map((view) => {
+                    const src = bulletin.vehiclePhotos?.[view.key] || '';
+                    if (!src) return null;
+                    return (
+                      <div
+                        key={view.key}
+                        className="border border-slate-300 rounded p-2 bg-white space-y-1.5"
+                      >
+                        <div className="text-[11px] font-semibold text-slate-800">{view.label}</div>
+                        <img
+                          src={src}
+                          alt={`Foto da vistoria - ${view.label}`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-24 object-cover rounded border border-slate-200"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div>
               <h4 className="text-xs font-bold text-[#0B3B66] mb-1.5">

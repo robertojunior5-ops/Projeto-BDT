@@ -6,6 +6,7 @@ import { TripLogView } from './components/TripLogView';
 import { BulletinHistoryView } from './components/BulletinHistoryView';
 import { UserManagementView } from './components/UserManagementView';
 import { BdtReportModal } from './components/BdtReportModal';
+import { AdminReportModal } from './components/AdminReportModal';
 import { useBulletins, useBulletinTrips } from './hooks/useBulletins';
 import {
   authFetch,
@@ -15,7 +16,12 @@ import {
   registerWithCredentials,
   type AuthUser,
 } from './lib/authClient';
-import type { BulletinTrip, TrafficBulletin } from './types';
+import type {
+  AdminReportFilters,
+  AdminReportResponse,
+  BulletinTrip,
+  TrafficBulletin,
+} from './types';
 
 type ActiveTab = 'inspecao' | 'deslocamentos' | 'historico' | 'contas';
 
@@ -40,7 +46,7 @@ function AppShell() {
     finalizeBulletin,
     deleteBulletin,
     buildNewLocalBulletin,
-  } = useBulletins(isAuthenticated, user?.uid);
+  } = useBulletins(isAuthenticated, user?.uid, user?.name || user?.email);
 
   const [activeBulletin, setActiveBulletin] = useState<TrafficBulletin>(() =>
     buildNewLocalBulletin()
@@ -53,6 +59,10 @@ function AppShell() {
     trips: BulletinTrip[];
   } | null>(null);
   const [openingReportId, setOpeningReportId] = useState<string | null>(null);
+  const [adminReport, setAdminReport] = useState<AdminReportResponse | null>(null);
+  const [loadingAdminReport, setLoadingAdminReport] = useState(false);
+  const [adminReportError, setAdminReportError] = useState<string | null>(null);
+  const [isEditingFinalized, setIsEditingFinalized] = useState(false);
 
   const isSavedBulletin = activeBulletin.id !== 'local_draft';
   const {
@@ -86,7 +96,7 @@ function AppShell() {
       setActiveBulletin((prev) => ({
         ...prev,
         ownerId: authenticatedUser.uid,
-        driverName: prev.driverName || authenticatedUser.name,
+        driverName: authenticatedUser.name || authenticatedUser.email,
       }));
     } catch (err: any) {
       setAuthError(err?.message || 'Falha na autenticação.');
@@ -102,6 +112,9 @@ function AppShell() {
     setLocalTrips([]);
     setSaveFeedback(null);
     setReportState(null);
+    setAdminReport(null);
+    setAdminReportError(null);
+    setIsEditingFinalized(false);
     setAuthError(null);
     setActiveTab('inspecao');
   };
@@ -111,13 +124,22 @@ function AppShell() {
     setSaveFeedback(null);
     try {
       if (activeBulletin.id === 'local_draft') {
-        const newId = await createBulletin(activeBulletin, localTrips);
+        const created = await createBulletin(activeBulletin, localTrips);
         setLocalTrips([]);
-        setActiveBulletin((prev) => ({ ...prev, id: newId }));
+        setActiveBulletin(created);
         setSaveFeedback('Boletim salvo no banco de dados PostgreSQL.');
       } else {
-        await saveBulletinDraft(activeBulletin);
-        setSaveFeedback('Alterações do boletim salvas no PostgreSQL.');
+        const wasFinalized = activeBulletin.status === 'finalizado';
+        const updated = await saveBulletinDraft(activeBulletin);
+        setActiveBulletin(updated);
+        if (wasFinalized) {
+          setIsEditingFinalized(false);
+          setSaveFeedback(
+            `Alterações no BDT finalizado salvas e registradas para ${user?.name || user?.email}.`
+          );
+        } else {
+          setSaveFeedback('Alterações do boletim salvas no PostgreSQL.');
+        }
       }
     } catch (err: any) {
       setSaveFeedback(err?.message || 'Erro ao salvar boletim.');
@@ -132,12 +154,12 @@ function AppShell() {
     try {
       let target = activeBulletin;
       if (target.id === 'local_draft') {
-        const newId = await createBulletin(target, localTrips);
+        target = await createBulletin(target, localTrips);
         setLocalTrips([]);
-        target = { ...target, id: newId };
       }
-      await finalizeBulletin(target);
-      setActiveBulletin({ ...target, status: 'finalizado' });
+      const finalized = await finalizeBulletin(target);
+      setActiveBulletin(finalized);
+      setIsEditingFinalized(false);
       setSaveFeedback('Boletim finalizado e bloqueado para auditoria.');
     } catch (err: any) {
       setSaveFeedback(err?.message || 'Erro ao finalizar boletim.');
@@ -179,9 +201,10 @@ function AppShell() {
   };
 
   const handleCreateNewBulletin = () => {
-    setActiveBulletin(buildNewLocalBulletin());
+    setActiveBulletin(buildNewLocalBulletin(user?.name || user?.email));
     setLocalTrips([]);
     setSaveFeedback(null);
+    setIsEditingFinalized(false);
     setActiveTab('inspecao');
   };
 
@@ -208,11 +231,35 @@ function AppShell() {
     }
   };
 
+  const handleOpenAdminReport = async (filters: AdminReportFilters) => {
+    setLoadingAdminReport(true);
+    setAdminReportError(null);
+    try {
+      const params = new URLSearchParams();
+      if (filters.plate) params.set('plate', filters.plate);
+      if (filters.startDate) params.set('startDate', filters.startDate);
+      if (filters.endDate) params.set('endDate', filters.endDate);
+      if (filters.driverName) params.set('driverName', filters.driverName);
+      if (filters.status && filters.status !== 'all') params.set('status', filters.status);
+
+      const resp = await authFetch(`/api/admin/bulletins/report?${params.toString()}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível gerar a pré-visualização do relatório.');
+      }
+      setAdminReport(data as AdminReportResponse);
+    } catch (err: any) {
+      setAdminReportError(err?.message || 'Erro ao gerar relatório filtrado.');
+    } finally {
+      setLoadingAdminReport(false);
+    }
+  };
+
   return (
     <>
       <div
         className={`min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col ${
-          reportState ? 'no-print' : ''
+          reportState || adminReport ? 'no-print' : ''
         }`}
       >
         {/* Strict 3-Zone Top Bar Contract */}
@@ -245,17 +292,7 @@ function AppShell() {
               </nav>
             )}
 
-            <div className="shrink-0">
-              {user && (
-                <button
-                  type="button"
-                  onClick={handleCreateNewBulletin}
-                  className="px-4 py-2 text-xs font-medium text-white bg-[#0B3B66] rounded-md hover:bg-[#082D4F] transition-colors whitespace-nowrap shrink-0"
-                >
-                  Novo Boletim
-                </button>
-              )}
-            </div>
+            <div className="shrink-0" />
           </div>
 
           {user && (
@@ -445,9 +482,10 @@ function AppShell() {
                   saving={saving}
                   saveFeedback={saveFeedback}
                   isSavedBulletin={isSavedBulletin}
+                  isEditingFinalized={isEditingFinalized}
+                  onToggleEditFinalized={setIsEditingFinalized}
                   onChange={setActiveBulletin}
                   onSave={handleSaveBulletin}
-                  onFinalize={handleFinalizeBulletin}
                   onOpenReport={handleOpenCurrentReport}
                 />
               )}
@@ -455,12 +493,17 @@ function AppShell() {
               {activeTab === 'deslocamentos' && (
                 <TripLogView
                   bulletin={activeBulletin}
+                  userRole={user.role}
                   trips={activeTrips}
                   saving={saving}
                   saveFeedback={saveFeedback}
                   isSavedBulletin={isSavedBulletin}
+                  isEditingFinalized={isEditingFinalized}
+                  onToggleEditFinalized={setIsEditingFinalized}
                   onChangeBulletin={setActiveBulletin}
                   onSaveBulletin={handleSaveBulletin}
+                  onFinalizeBulletin={handleFinalizeBulletin}
+                  onCreateNewBulletin={handleCreateNewBulletin}
                   onAddTrip={handleAddTrip}
                   onUpdateTrip={handleUpdateTrip}
                   onDeleteTrip={handleDeleteTrip}
@@ -471,20 +514,31 @@ function AppShell() {
               {activeTab === 'historico' && (
                 <BulletinHistoryView
                   bulletins={bulletins}
+                  userRole={user.role}
                   activeBulletinId={activeBulletin.id}
                   loading={loadingBulletins}
                   openingReportId={openingReportId}
+                  loadingAdminReport={loadingAdminReport}
+                  adminReportError={adminReportError}
                   onSelectBulletin={(selected) => {
                     setActiveBulletin(selected);
                     setSaveFeedback(null);
+                    setIsEditingFinalized(false);
+                    setActiveTab('inspecao');
+                  }}
+                  onEditFinalizedBulletin={(selected) => {
+                    setActiveBulletin(selected);
+                    setSaveFeedback(null);
+                    setIsEditingFinalized(true);
                     setActiveTab('inspecao');
                   }}
                   onOpenReport={handleOpenHistoryReport}
-                  onCreateNew={handleCreateNewBulletin}
+                  onOpenAdminReport={handleOpenAdminReport}
                   onDeleteBulletin={async (id) => {
                     await deleteBulletin(id);
                     if (activeBulletin.id === id) {
-                      setActiveBulletin(buildNewLocalBulletin());
+                      setIsEditingFinalized(false);
+                      setActiveBulletin(buildNewLocalBulletin(user?.name || user?.email));
                     }
                   }}
                 />
@@ -511,6 +565,13 @@ function AppShell() {
           bulletin={reportState.bulletin}
           trips={reportState.trips}
           onClose={() => setReportState(null)}
+        />
+      )}
+
+      {adminReport && (
+        <AdminReportModal
+          report={adminReport}
+          onClose={() => setAdminReport(null)}
         />
       )}
     </>

@@ -44,6 +44,7 @@ export const bulletins = pgTable(
     refueledLiters: doublePrecision('refueled_liters').notNull().default(0),
     tiresJson: text('tires_json').notNull().default('{}'),
     checklistJson: text('checklist_json').notNull().default('{}'),
+    vehiclePhotosJson: text('vehicle_photos_json').notNull().default('{}'),
     observations: text('observations').notNull().default(''),
     fleetManagerSignature: text('fleet_manager_signature').notNull().default(''),
     fleetReleased: text('fleet_released').notNull().default('pendente'),
@@ -56,10 +57,20 @@ export const bulletins = pgTable(
     team: text('team').notNull().default(''),
     driverSignature: text('driver_signature').notNull().default(''),
     additionalObservations: text('additional_observations').notNull().default(''),
+    createdByName: text('created_by_name').notNull().default(''),
+    createdByEmail: text('created_by_email').notNull().default(''),
+    updatedByName: text('updated_by_name').notNull().default(''),
+    updatedByEmail: text('updated_by_email').notNull().default(''),
+    updatedByRole: text('updated_by_role').notNull().default(''),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
-  (table) => [index('idx_bulletins_user_date').on(table.userId, table.date)]
+  (table) => [
+    index('idx_bulletins_user_date').on(table.userId, table.date),
+    index('idx_bulletins_plate').on(table.plate),
+    index('idx_bulletins_date').on(table.date),
+    index('idx_bulletins_driver_name').on(table.driverName),
+  ]
 );
 
 export const trips = pgTable(
@@ -86,6 +97,27 @@ export const trips = pgTable(
   (table) => [index('idx_trips_bulletin_order').on(table.bulletinId, table.orderIndex)]
 );
 
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    bulletinId: text('bulletin_id').notNull().default(''),
+    action: text('action').notNull(),
+    actorUserId: integer('actor_user_id').notNull(),
+    actorName: text('actor_name').notNull().default(''),
+    actorEmail: text('actor_email').notNull(),
+    actorRole: text('actor_role').notNull(),
+    details: text('details').notNull().default(''),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_audit_bulletin_created').on(table.bulletinId, table.createdAt),
+    index('idx_audit_actor_created').on(table.actorUserId, table.createdAt),
+  ]
+);
+
 export const usersRelations = relations(users, ({ many }) => ({
   bulletins: many(bulletins),
 }));
@@ -108,3 +140,4 @@ export const tripsRelations = relations(trips, ({ one }) => ({
 export type UserRow = typeof users.$inferSelect;
 export type BulletinRow = typeof bulletins.$inferSelect;
 export type TripRow = typeof trips.$inferSelect;
+export type AuditLogRow = typeof auditLogs.$inferSelect;

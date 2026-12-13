@@ -3,23 +3,37 @@ import {
   AlertTriangle,
   CheckCircle2,
   Compass,
+  Edit3,
+  Lock,
   OctagonAlert,
   Plus,
   Printer,
   Radio,
   Save,
   Trash2,
+  X,
 } from 'lucide-react';
-import type { BulletinTrip, RoadSeverity, RouteCheckResponse, TrafficBulletin } from '../types';
+import type {
+  BulletinTrip,
+  RoadSeverity,
+  RouteCheckResponse,
+  TrafficBulletin,
+  UserRole,
+} from '../types';
 
 interface TripLogViewProps {
   bulletin: TrafficBulletin;
+  userRole: UserRole;
   trips: BulletinTrip[];
   saving: boolean;
   saveFeedback: string | null;
   isSavedBulletin: boolean;
+  isEditingFinalized: boolean;
+  onToggleEditFinalized: (editing: boolean) => void;
   onChangeBulletin: (updater: (prev: TrafficBulletin) => TrafficBulletin) => void;
   onSaveBulletin: () => Promise<void>;
+  onFinalizeBulletin: () => Promise<void>;
+  onCreateNewBulletin: () => void;
   onAddTrip: (trip: Omit<BulletinTrip, 'id' | 'ownerId' | 'bulletinId'>) => Promise<void>;
   onUpdateTrip: (trip: BulletinTrip) => Promise<void>;
   onDeleteTrip: (tripId: string) => Promise<void>;
@@ -61,18 +75,25 @@ function TripSeverityLabel({ severity }: { severity: RoadSeverity }) {
 
 export function TripLogView({
   bulletin,
+  userRole,
   trips,
   saving,
   saveFeedback,
   isSavedBulletin,
+  isEditingFinalized,
+  onToggleEditFinalized,
   onChangeBulletin,
   onSaveBulletin,
+  onFinalizeBulletin,
+  onCreateNewBulletin,
   onAddTrip,
   onUpdateTrip,
   onDeleteTrip,
   onOpenReport,
 }: TripLogViewProps) {
-  const isLocked = bulletin.status === 'finalizado';
+  const isFinalized = bulletin.status === 'finalizado';
+  const canEditFinalized = userRole === 'admin' || userRole === 'gestor';
+  const isLocked = isFinalized && !(canEditFinalized && isEditingFinalized);
 
   const [newDest, setNewDest] = useState('');
   const [newOs, setNewOs] = useState('');
@@ -183,6 +204,15 @@ export function TripLogView({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={onCreateNewBulletin}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Novo Boletim</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenReport}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
           >
@@ -190,16 +220,58 @@ export function TripLogView({
             <span>Imprimir BDT</span>
           </button>
 
-          {!isLocked && (
+          {isFinalized && canEditFinalized && !isEditingFinalized && (
             <button
               type="button"
-              onClick={onSaveBulletin}
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#0B3B66] text-white rounded-md hover:bg-[#082D4F] disabled:opacity-60 transition-colors whitespace-nowrap"
+              onClick={() => onToggleEditFinalized(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-amber-600 text-white rounded-md hover:bg-amber-700 transition-colors whitespace-nowrap"
             >
-              <Save className="w-4 h-4" />
-              <span>{saving ? 'Salvando...' : 'Salvar Dados'}</span>
+              <Edit3 className="w-4 h-4" />
+              <span>Editar BDT Finalizado</span>
             </button>
+          )}
+
+          {isFinalized && canEditFinalized && isEditingFinalized && (
+            <button
+              type="button"
+              onClick={() => onToggleEditFinalized(false)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <X className="w-4 h-4" />
+              <span>Encerrar Edição</span>
+            </button>
+          )}
+
+          {!isLocked && (
+            <>
+              <button
+                type="button"
+                onClick={onSaveBulletin}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#0B3B66] text-white rounded-md hover:bg-[#082D4F] disabled:opacity-60 transition-colors whitespace-nowrap"
+              >
+                <Save className="w-4 h-4" />
+                <span>
+                  {saving
+                    ? 'Salvando...'
+                    : isFinalized
+                    ? 'Salvar Alterações'
+                    : 'Salvar Dados'}
+                </span>
+              </button>
+
+              {!isFinalized && (
+                <button
+                  type="button"
+                  onClick={onFinalizeBulletin}
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-emerald-700 text-white rounded-md hover:bg-emerald-800 disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>Finalizar BDT</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

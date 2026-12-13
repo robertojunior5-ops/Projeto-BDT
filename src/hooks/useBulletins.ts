@@ -10,7 +10,11 @@ function normalizeIsoDate(dateStr: string): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function useBulletins(enabled: boolean, userUid?: string) {
+export function useBulletins(
+  enabled: boolean,
+  userUid?: string,
+  defaultDriverName?: string
+) {
   const [bulletins, setBulletins] = useState<TrafficBulletin[]>([]);
   const [loadingBulletins, setLoadingBulletins] = useState(false);
   const [bulletinsError, setBulletinsError] = useState<string | null>(null);
@@ -43,7 +47,10 @@ export function useBulletins(enabled: boolean, userUid?: string) {
   }, [fetchBulletins]);
 
   const createBulletin = useCallback(
-    async (draft: Omit<TrafficBulletin, 'id'>, initialTrips: BulletinTrip[] = []): Promise<string> => {
+    async (
+      draft: Omit<TrafficBulletin, 'id'>,
+      initialTrips: BulletinTrip[] = []
+    ): Promise<TrafficBulletin> => {
       const resp = await authFetch('/api/bulletins', {
         method: 'POST',
         body: JSON.stringify({
@@ -58,45 +65,53 @@ export function useBulletins(enabled: boolean, userUid?: string) {
       }
       const created = data.bulletin as TrafficBulletin;
       setBulletins((prev) => [created, ...prev.filter((b) => b.id !== created.id)]);
-      return created.id;
+      return created;
     },
     []
   );
 
-  const saveBulletinDraft = useCallback(async (bulletin: TrafficBulletin): Promise<void> => {
-    if (bulletin.status === 'finalizado') {
-      throw new Error('Boletins finalizados são imutáveis.');
-    }
-    const resp = await authFetch(`/api/bulletins/${encodeURIComponent(bulletin.id)}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        ...bulletin,
-        date: normalizeIsoDate(bulletin.date),
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(data?.error || 'Erro ao atualizar boletim no banco de dados.');
-    }
-    const updated = data.bulletin as TrafficBulletin;
-    setBulletins((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-  }, []);
+  const saveBulletinDraft = useCallback(
+    async (bulletin: TrafficBulletin): Promise<TrafficBulletin> => {
+      const resp = await authFetch(`/api/bulletins/${encodeURIComponent(bulletin.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...bulletin,
+          date: normalizeIsoDate(bulletin.date),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Erro ao atualizar boletim no banco de dados.');
+      }
+      const updated = data.bulletin as TrafficBulletin;
+      setBulletins((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      return updated;
+    },
+    []
+  );
 
-  const finalizeBulletin = useCallback(async (bulletin: TrafficBulletin): Promise<void> => {
-    const resp = await authFetch(`/api/bulletins/${encodeURIComponent(bulletin.id)}/finalize`, {
-      method: 'POST',
-      body: JSON.stringify({
-        ...bulletin,
-        date: normalizeIsoDate(bulletin.date),
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(data?.error || 'Erro ao finalizar boletim no banco de dados.');
-    }
-    const finalized = data.bulletin as TrafficBulletin;
-    setBulletins((prev) => prev.map((b) => (b.id === finalized.id ? finalized : b)));
-  }, []);
+  const finalizeBulletin = useCallback(
+    async (bulletin: TrafficBulletin): Promise<TrafficBulletin> => {
+      const resp = await authFetch(
+        `/api/bulletins/${encodeURIComponent(bulletin.id)}/finalize`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...bulletin,
+            date: normalizeIsoDate(bulletin.date),
+          }),
+        }
+      );
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Erro ao finalizar boletim no banco de dados.');
+      }
+      const finalized = data.bulletin as TrafficBulletin;
+      setBulletins((prev) => prev.map((b) => (b.id === finalized.id ? finalized : b)));
+      return finalized;
+    },
+    []
+  );
 
   const deleteBulletin = useCallback(async (bulletinId: string): Promise<void> => {
     const resp = await authFetch(`/api/bulletins/${encodeURIComponent(bulletinId)}`, {
@@ -110,11 +125,14 @@ export function useBulletins(enabled: boolean, userUid?: string) {
   }, []);
 
   const buildNewLocalBulletin = useCallback(
-    (): TrafficBulletin => ({
+    (driverNameOverride?: string): TrafficBulletin => ({
       id: 'local_draft',
-      ...createEmptyBulletin(userUid || 'postgres'),
+      ...createEmptyBulletin(
+        userUid || 'postgres',
+        driverNameOverride ?? defaultDriverName ?? ''
+      ),
     }),
-    [userUid]
+    [userUid, defaultDriverName]
   );
 
   return {

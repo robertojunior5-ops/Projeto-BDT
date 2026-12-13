@@ -20,9 +20,11 @@ import {
   getBulletinWithTripsForUser,
   getUserByIdAndUid,
   listAllUserAccounts,
+  listBulletinAuditLogsForUser,
   listBulletinsForUser,
   listTripsForUser,
   normalizeUserRole,
+  queryAdminBulletinsReport,
   registerUserAccount,
   toAccountUser,
   updateBulletinDraftForUser,
@@ -36,7 +38,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '4mb' }));
 
 interface CachedTrafficEntry {
   expiresAt: number;
@@ -286,6 +288,63 @@ function sanitizeSeverity(value: unknown): 'livre' | 'moderado' | 'critico' | 'd
   return value === 'livre' || value === 'moderado' || value === 'critico' ? value : 'desconhecido';
 }
 
+const ALLOWED_SECTORS = new Set([
+  'INFORMATICA',
+  'REFRIGERAÇÃO',
+  'DIRETORIA',
+  'OUTROS',
+  '',
+]);
+
+function sanitizeSector(value: unknown): string {
+  const sector = sanitizeText(value, 120).toUpperCase();
+  if (!ALLOWED_SECTORS.has(sector)) {
+    throw new DomainError(
+      400,
+      'Selecione um setor válido: INFORMATICA, REFRIGERAÇÃO, DIRETORIA ou OUTROS.'
+    );
+  }
+  return sector;
+}
+
+const MAX_PHOTO_DATA_URL_LENGTH = 700_000;
+const VALID_IMAGE_DATA_URL = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+function sanitizeVehiclePhotos(input: unknown) {
+  const result = {
+    frente: '',
+    lateralEsquerda: '',
+    lateralDireita: '',
+    traseira: '',
+  };
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return result;
+  }
+  const source = input as Record<string, unknown>;
+  for (const key of ['frente', 'lateralEsquerda', 'lateralDireita', 'traseira'] as const) {
+    const raw = source[key];
+    if (typeof raw !== 'string' || !raw.trim()) {
+      result[key] = '';
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!VALID_IMAGE_DATA_URL.test(trimmed)) {
+      throw new DomainError(
+        400,
+        'Formato de foto inválido. Envie uma imagem JPEG, PNG ou WebP.'
+      );
+    }
+    if (trimmed.length > MAX_PHOTO_DATA_URL_LENGTH) {
+      throw new DomainError(
+        400,
+        'Uma das fotos excede o limite de tamanho permitido após compressão.'
+      );
+    }
+    result[key] = trimmed;
+  }
+  return result;
+}
+
 function buildBulletinPayload(body: Record<string, any>): SanitizedBulletinPayload {
   const refueled = Boolean(body.refueled);
   return {
@@ -297,13 +356,14 @@ function buildBulletinPayload(body: Record<string, any>): SanitizedBulletinPaylo
     year: sanitizeText(body.year, 20),
     currentKm: sanitizeNumber(body.currentKm, 0),
     driverName: sanitizeText(body.driverName, 150),
-    sector: sanitizeText(body.sector, 120),
+    sector: sanitizeSector(body.sector),
     fuelInitial: sanitizePercent(body.fuelInitial, 50),
     fuelFinal: sanitizePercent(body.fuelFinal, 50),
     refueled,
     refueledLiters: refueled ? sanitizeNumber(body.refueledLiters, 0) : 0,
     tiresJson: JSON.stringify(sanitizeCheckMap(body.tires)),
     checklistJson: JSON.stringify(sanitizeCheckMap(body.checklist)),
+    vehiclePhotosJson: JSON.stringify(sanitizeVehiclePhotos(body.vehiclePhotos)),
     observations: sanitizeText(body.observations, 2000),
     fleetManagerSignature: sanitizeText(body.fleetManagerSignature, 150),
     fleetReleased: sanitizeFleetReleased(body.fleetReleased),
@@ -349,6 +409,15 @@ async function requireAdminUser(req: AuthRequest) {
   const dbUser = await getUserByIdAndUid(req.user!.userId, req.user!.uid);
   if (normalizeUserRole(dbUser.role) !== 'admin') {
     throw new DomainError(403, 'Acesso restrito a administradores.');
+  }
+  return dbUser;
+}
+
+async function requireSupervisorUser(req: AuthRequest) {
+  const dbUser = await getUserByIdAndUid(req.user!.userId, req.user!.uid);
+  const role = normalizeUserRole(dbUser.role);
+  if (role !== 'admin' && role !== 'gestor') {
+    throw new DomainError(403, 'Acesso restrito a administradores e gestores de frota.');
   }
   return dbUser;
 }
@@ -540,6 +609,46 @@ app.get('/api/bulletins', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+app.get('/api/admin/bulletins/report', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    await requireSupervisorUser(req);
+
+    const plate = sanitizeText(req.query.plate, 20).toUpperCase();
+    const driverName = sanitizeText(req.query.driverName, 150);
+    const rawStart = typeof req.query.startDate === 'string' ? req.query.startDate.trim() : '';
+    const rawEnd = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
+    const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
+
+    if (rawStart && !/^\d{4}-\d{2}-\d{2}$/.test(rawStart)) {
+      res.status(400).json({ error: 'Data inicial inválida. Use o formato AAAA-MM-DD.' });
+      return;
+    }
+    if (rawEnd && !/^\d{4}-\d{2}-\d{2}$/.test(rawEnd)) {
+      res.status(400).json({ error: 'Data final inválida. Use o formato AAAA-MM-DD.' });
+      return;
+    }
+    if (rawStart && rawEnd && rawStart > rawEnd) {
+      res.status(400).json({ error: 'A data inicial não pode ser maior que a data final.' });
+      return;
+    }
+
+    const status =
+      rawStatus === 'rascunho' || rawStatus === 'finalizado' ? rawStatus : 'all';
+
+    const report = await queryAdminBulletinsReport({
+      plate,
+      startDate: rawStart,
+      endDate: rawEnd,
+      driverName,
+      status,
+    });
+
+    res.json(report);
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao gerar relatório administrativo de boletins.');
+  }
+});
+
 app.get('/api/bulletins/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = sanitizeText(req.params.id, 120);
@@ -548,6 +657,17 @@ app.get('/api/bulletins/:id', requireAuth, async (req: AuthRequest, res) => {
     res.json(result);
   } catch (err) {
     handleRouteError(res, err, 'Erro ao consultar boletim no banco de dados.');
+  }
+});
+
+app.get('/api/bulletins/:id/audit', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const id = sanitizeText(req.params.id, 120);
+    const dbUser = await getUserByIdAndUid(req.user!.userId, req.user!.uid);
+    const logs = await listBulletinAuditLogsForUser(dbUser, id);
+    res.json({ logs });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao consultar histórico de auditoria do boletim.');
   }
 });
 

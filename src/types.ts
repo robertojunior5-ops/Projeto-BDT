@@ -91,6 +91,9 @@ export interface RouteCheckResponse {
   checkedAt: string;
 }
 
+export type VehiclePhotoView = 'frente' | 'lateralEsquerda' | 'lateralDireita' | 'traseira';
+export type VehiclePerimeterPhotos = Record<VehiclePhotoView, string>;
+
 export interface TrafficBulletin {
   id: string;
   ownerId: string;
@@ -110,6 +113,7 @@ export interface TrafficBulletin {
   refueledLiters: number;
   tires: Record<string, CheckValue>;
   checklist: Record<string, CheckValue>;
+  vehiclePhotos: VehiclePerimeterPhotos;
   observations: string;
   fleetManagerSignature: string;
   fleetReleased: FleetReleaseStatus;
@@ -122,6 +126,11 @@ export interface TrafficBulletin {
   team: string;
   driverSignature: string;
   additionalObservations: string;
+  createdByName?: string;
+  createdByEmail?: string;
+  updatedByName?: string;
+  updatedByEmail?: string;
+  updatedByRole?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -154,4 +163,52 @@ export interface RoadBookmark {
   lat: number;
   lon: number;
   createdAt?: unknown;
+}
+
+export interface AdminReportFilters {
+  plate: string;
+  startDate: string;
+  endDate: string;
+  driverName: string;
+  status: 'all' | BulletinStatus;
+}
+
+export interface AdminReportBulletinItem {
+  bulletin: TrafficBulletin;
+  trips: BulletinTrip[];
+  distanceKm: number;
+  damageCount: number;
+}
+
+export interface AdminReportSummary {
+  totalBulletins: number;
+  totalTrips: number;
+  totalDistanceKm: number;
+  totalDamages: number;
+  finalizedCount: number;
+  draftCount: number;
+  releasedCount: number;
+  notReleasedCount: number;
+  pendingReleaseCount: number;
+}
+
+export interface AdminReportResponse {
+  filters: AdminReportFilters;
+  generatedAt: string;
+  items: AdminReportBulletinItem[];
+  summary: AdminReportSummary;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  entityType: string;
+  entityId: string;
+  bulletinId: string;
+  action: string;
+  actorUserId: number;
+  actorName: string;
+  actorEmail: string;
+  actorRole: string;
+  details: string;
+  createdAt: string;
 }

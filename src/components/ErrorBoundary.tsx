@@ -34,18 +34,18 @@ export class ErrorBoundary extends React.Component<
       }
 
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-white border border-slate-200 rounded-lg p-6">
-            <h1 className="text-lg font-semibold text-slate-900">
+        <div className="min-h-screen flex items-center justify-center p-4 sm:p-6">
+          <div className="max-w-lg w-full bdt-panel rounded-xl p-5 sm:p-6 shadow-sm">
+            <h1 className="text-lg font-semibold">
               Interrupção no Boletim Diário de Tráfego
             </h1>
-            <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+            <p className="mt-2 text-sm bdt-text-secondary leading-relaxed">
               {displayMessage}
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="mt-5 px-4 py-2 text-sm font-medium bg-[#0B3B66] text-white rounded-md hover:bg-[#082D4F] transition-colors"
+              className="mt-5 w-full sm:w-auto px-4 py-2 text-sm font-medium bdt-btn-primary rounded-lg transition-colors"
             >
               Recarregar Aplicação
             </button>

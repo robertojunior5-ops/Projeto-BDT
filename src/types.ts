@@ -31,66 +31,6 @@ export interface ChecklistSectionDef {
   items: ChecklistItemDef[];
 }
 
-export interface CorridorPreset {
-  id: string;
-  name: string;
-  highwayCode: string;
-  region: string;
-  segment: string;
-  lat: number;
-  lon: number;
-}
-
-export interface WeatherTelemetry {
-  temperatureC: number | null;
-  precipitationMm: number | null;
-  windKmh: number | null;
-  visibilityM: number | null;
-  weatherLabel: string;
-  pavementRisk: 'Seco' | 'Pista Molhada' | 'Visibilidade Reduzida';
-}
-
-export interface GroundingSource {
-  title: string;
-  uri: string;
-}
-
-export interface LiveRoadCondition {
-  corridorId: string;
-  corridorName: string;
-  highwayCode: string;
-  region: string;
-  segment: string;
-  severity: RoadSeverity;
-  statusLabel: string;
-  estimatedDelay: string;
-  averageSpeed: string;
-  summary: string;
-  incidents: string[];
-  weather: WeatherTelemetry;
-  updatedAt: string;
-}
-
-export interface LiveTrafficResponse {
-  regionLabel: string;
-  generatedAt: string;
-  corridors: LiveRoadCondition[];
-  sources: GroundingSource[];
-  advisory: string;
-}
-
-export interface RouteCheckResponse {
-  query: string;
-  severity: RoadSeverity;
-  statusLabel: string;
-  summary: string;
-  incidents: string[];
-  recommendation: string;
-  weather: WeatherTelemetry | null;
-  sources: GroundingSource[];
-  checkedAt: string;
-}
-
 export type VehiclePhotoView = 'frente' | 'lateralEsquerda' | 'lateralDireita' | 'traseira';
 export type VehiclePerimeterPhotos = Record<VehiclePhotoView, string>;
 
@@ -142,6 +82,7 @@ export interface BulletinTrip {
   orderIndex: number;
   destination: string;
   serviceOrderNumber: string;
+  mechanic: string;
   departureTime: string;
   departureKm: number;
   arrivalTime: string;
@@ -154,15 +95,79 @@ export interface BulletinTrip {
   updatedAt?: unknown;
 }
 
-export interface RoadBookmark {
+export type DashboardViewMode = 'executiva' | 'timeline' | 'mestre_detalhe';
+
+export interface DailyVehicleTripEntry extends BulletinTrip {
+  bulletinNumber: string;
+  bulletinStatus: BulletinStatus;
+  driverName: string;
+  sector: string;
+  plate: string;
+  model: string;
+  distanceKm: number;
+}
+
+export interface DailyVehicleBulletinSummary {
   id: string;
-  ownerId: string;
-  corridorName: string;
-  highwayCode: string;
-  cityRegion: string;
-  lat: number;
-  lon: number;
-  createdAt?: unknown;
+  bulletinNumber: string;
+  date: string;
+  status: BulletinStatus;
+  driverName: string;
+  sector: string;
+  currentKm: number;
+  fuelInitial: number;
+  fuelFinal: number;
+  refueled: boolean;
+  refueledLiters: number;
+  fleetReleased: FleetReleaseStatus;
+  residenceAddress: string;
+  residenceDepartureTime: string;
+  residenceDepartureKm: number;
+  companyArrivalTime: string;
+  companyArrivalKm: number;
+  tripCount: number;
+  distanceKm: number;
+  damageCount: number;
+}
+
+export interface DailyVehicleGroup {
+  vehicleKey: string;
+  plate: string;
+  model: string;
+  color: string;
+  year: string;
+  currentKm: number;
+  fuelInitial: number;
+  fuelFinal: number;
+  totalRefueledLiters: number;
+  drivers: string[];
+  sectors: string[];
+  bulletinCount: number;
+  finalizedCount: number;
+  draftCount: number;
+  tripCount: number;
+  totalDistanceKm: number;
+  damageCount: number;
+  firstDepartureTime: string;
+  lastArrivalTime: string;
+  bulletins: DailyVehicleBulletinSummary[];
+  trips: DailyVehicleTripEntry[];
+}
+
+export interface DailyVehicleDashboardResponse {
+  date: string;
+  scope: 'all' | 'own';
+  generatedAt: string;
+  summary: {
+    activeVehiclesCount: number;
+    totalBulletins: number;
+    totalTrips: number;
+    totalDistanceKm: number;
+    activeDriversCount: number;
+    finalizedCount: number;
+    draftCount: number;
+  };
+  vehicles: DailyVehicleGroup[];
 }
 
 export interface AdminReportFilters {
@@ -212,3 +217,156 @@ export interface AuditLogEntry {
   details: string;
   createdAt: string;
 }
+
+export const BACKUP_FORMAT_VERSION = 1 as const;
+export const BACKUP_APP_NAME = 'Boletim Diário de Tráfego (BDT) - IATR Gestão em Frotas';
+
+export interface BackupUserRecord {
+  id: number;
+  uid: string;
+  name: string;
+  email: string;
+  passwordHash?: string;
+  role: UserRole;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface BackupBulletinRecord extends TrafficBulletin {
+  userId: number;
+  ownerUid: string;
+}
+
+export interface BackupVehicleRecord {
+  id: string;
+  plate: string;
+  model: string;
+  color: string;
+  year: string;
+  lastKm: number;
+  lastDate: string;
+  bulletinCount: number;
+}
+
+export interface BackupSettingsRecord {
+  themeId: string;
+  lastDarkThemeId: string;
+}
+
+export interface BackupCollectionCounts {
+  users: number;
+  bulletins: number;
+  trips: number;
+  vehicles: number;
+  auditLogs: number;
+  settings: number;
+}
+
+export interface BackupDataPayload {
+  users: BackupUserRecord[];
+  bulletins: BackupBulletinRecord[];
+  trips: BulletinTrip[];
+  vehicles: BackupVehicleRecord[];
+  auditLogs: AuditLogEntry[];
+  settings: BackupSettingsRecord;
+}
+
+export interface BackupMetadata {
+  appName: string;
+  formatVersion: number;
+  exportedAt: string;
+  exportedBy: {
+    uid: string;
+    name: string;
+    email: string;
+    role: UserRole;
+  };
+  counts: BackupCollectionCounts;
+  checksumSha256: string;
+  source?: 'local_file' | 'firebase_cloud';
+  cloudBackupType?: CloudBackupType;
+}
+
+export interface BackupPlainFileEnvelope {
+  appName: string;
+  formatVersion: number;
+  encrypted: false;
+  exportedAt: string;
+  metadata: BackupMetadata;
+  data: BackupDataPayload;
+}
+
+export interface BackupEncryptionSpec {
+  algorithm: 'AES-GCM';
+  kdf: 'PBKDF2';
+  hash: 'SHA-256';
+  iterations: number;
+  salt: string;
+  iv: string;
+}
+
+export interface BackupEncryptedFileEnvelope {
+  appName: string;
+  formatVersion: number;
+  encrypted: true;
+  exportedAt: string;
+  encryption: BackupEncryptionSpec;
+  ciphertext: string;
+}
+
+export type BackupFileEnvelope = BackupPlainFileEnvelope | BackupEncryptedFileEnvelope;
+
+export type BackupImportMode = 'replace' | 'merge';
+
+export interface BackupImportPreview {
+  source: 'file' | 'cloud';
+  fileName?: string;
+  cloudBackupId?: string;
+  wasEncrypted: boolean;
+  metadata: BackupMetadata;
+  payload: BackupPlainFileEnvelope;
+}
+
+export interface BackupImportResult {
+  mode: BackupImportMode;
+  appliedCounts: {
+    usersAdded: number;
+    usersUpdated: number;
+    bulletinsAdded: number;
+    bulletinsUpdated: number;
+    bulletinsSkippedOlder: number;
+    tripsAdded: number;
+    tripsUpdated: number;
+    tripsSkippedOlder: number;
+    auditLogsAdded: number;
+    settingsApplied: boolean;
+  };
+  message: string;
+}
+
+export type CloudBackupType = 'manual' | 'automatic';
+
+export interface CloudBackupRecord {
+  id: string;
+  appName: string;
+  formatVersion: number;
+  type: CloudBackupType;
+  createdAtIso: string;
+  createdAtMs: number;
+  authorUid: string;
+  authorName: string;
+  authorEmail: string;
+  sizeBytes: number;
+  chunkCount: number;
+  counts: BackupCollectionCounts;
+  checksumSha256: string;
+}
+
+export type BackupAuditAction =
+  | 'export_backup'
+  | 'import_backup'
+  | 'restore_backup'
+  | 'create_cloud_backup'
+  | 'create_auto_cloud_backup'
+  | 'download_cloud_backup'
+  | 'delete_cloud_backup';

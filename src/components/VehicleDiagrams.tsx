@@ -82,18 +82,20 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
     return (
       <svg
         viewBox="0 0 160 88"
-        className="w-full max-w-[150px] h-20 text-slate-700"
+        className="w-full max-w-[150px] h-20 bdt-text-secondary"
         aria-label="Vista frontal do veículo"
       >
         <path
           d="M35 34 L48 16 L112 16 L125 34 Z"
-          fill="#F1F5F9"
+          fill="#E2E8F0"
+          fillOpacity="0.35"
           stroke="currentColor"
           strokeWidth="1.5"
         />
         <path
           d="M22 36 Q24 30 35 30 L125 30 Q136 30 138 36 L140 58 Q140 65 132 65 L28 65 Q20 65 20 58 Z"
-          fill="#FFFFFF"
+          fill="currentColor"
+          fillOpacity="0.08"
           stroke="currentColor"
           strokeWidth="1.5"
         />
@@ -103,7 +105,8 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
           width="22"
           height="9"
           rx="2"
-          fill="#E2E8F0"
+          fill="#CBD5E1"
+          fillOpacity="0.5"
           stroke="currentColor"
           strokeWidth="1.2"
         />
@@ -113,7 +116,8 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
           width="22"
           height="9"
           rx="2"
-          fill="#E2E8F0"
+          fill="#CBD5E1"
+          fillOpacity="0.5"
           stroke="currentColor"
           strokeWidth="1.2"
         />
@@ -123,12 +127,12 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
           width="44"
           height="12"
           rx="2"
-          fill="#F8FAFC"
+          fill="none"
           stroke="currentColor"
           strokeWidth="1.2"
         />
-        <rect x="25" y="65" width="16" height="9" rx="2" fill="#1E293B" />
-        <rect x="119" y="65" width="16" height="9" rx="2" fill="#1E293B" />
+        <rect x="25" y="65" width="16" height="9" rx="2" fill="currentColor" />
+        <rect x="119" y="65" width="16" height="9" rx="2" fill="currentColor" />
       </svg>
     );
   }
@@ -137,26 +141,28 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
     return (
       <svg
         viewBox="0 0 180 88"
-        className="w-full max-w-[165px] h-20 text-slate-700"
+        className="w-full max-w-[165px] h-20 bdt-text-secondary"
         aria-label="Vista lateral esquerda do veículo"
       >
         <path
           d="M18 52 L24 38 L52 34 L72 20 L124 20 L146 36 L164 40 L166 56 L18 56 Z"
-          fill="#FFFFFF"
+          fill="currentColor"
+          fillOpacity="0.08"
           stroke="currentColor"
           strokeWidth="1.5"
         />
         <path
           d="M58 35 L74 23 L121 23 L140 35 Z"
-          fill="#F1F5F9"
+          fill="#E2E8F0"
+          fillOpacity="0.3"
           stroke="currentColor"
           strokeWidth="1.2"
         />
         <line x1="98" y1="23" x2="98" y2="55" stroke="currentColor" strokeWidth="1.1" />
-        <circle cx="46" cy="58" r="12" fill="#1E293B" />
-        <circle cx="46" cy="58" r="5" fill="#E2E8F0" />
-        <circle cx="136" cy="58" r="12" fill="#1E293B" />
-        <circle cx="136" cy="58" r="5" fill="#E2E8F0" />
+        <circle cx="46" cy="58" r="12" fill="currentColor" />
+        <circle cx="46" cy="58" r="5" fill="#94A3B8" />
+        <circle cx="136" cy="58" r="12" fill="currentColor" />
+        <circle cx="136" cy="58" r="5" fill="#94A3B8" />
       </svg>
     );
   }
@@ -165,26 +171,28 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
     return (
       <svg
         viewBox="0 0 180 88"
-        className="w-full max-w-[165px] h-20 text-slate-700"
+        className="w-full max-w-[165px] h-20 bdt-text-secondary"
         aria-label="Vista lateral direita do veículo"
       >
         <path
           d="M162 52 L156 38 L128 34 L108 20 L56 20 L34 36 L16 40 L14 56 L162 56 Z"
-          fill="#FFFFFF"
+          fill="currentColor"
+          fillOpacity="0.08"
           stroke="currentColor"
           strokeWidth="1.5"
         />
         <path
           d="M122 35 L106 23 L59 23 L40 35 Z"
-          fill="#F1F5F9"
+          fill="#E2E8F0"
+          fillOpacity="0.3"
           stroke="currentColor"
           strokeWidth="1.2"
         />
         <line x1="82" y1="23" x2="82" y2="55" stroke="currentColor" strokeWidth="1.1" />
-        <circle cx="44" cy="58" r="12" fill="#1E293B" />
-        <circle cx="44" cy="58" r="5" fill="#E2E8F0" />
-        <circle cx="134" cy="58" r="12" fill="#1E293B" />
-        <circle cx="134" cy="58" r="5" fill="#E2E8F0" />
+        <circle cx="44" cy="58" r="12" fill="currentColor" />
+        <circle cx="44" cy="58" r="5" fill="#94A3B8" />
+        <circle cx="134" cy="58" r="12" fill="currentColor" />
+        <circle cx="134" cy="58" r="5" fill="#94A3B8" />
       </svg>
     );
   }
@@ -192,18 +200,20 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
   return (
     <svg
       viewBox="0 0 160 88"
-      className="w-full max-w-[150px] h-20 text-slate-700"
+      className="w-full max-w-[150px] h-20 bdt-text-secondary"
       aria-label="Vista traseira do veículo"
     >
       <path
         d="M35 34 L48 16 L112 16 L125 34 Z"
-        fill="#F1F5F9"
+        fill="#E2E8F0"
+        fillOpacity="0.3"
         stroke="currentColor"
         strokeWidth="1.5"
       />
       <path
         d="M22 36 Q24 30 35 30 L125 30 Q136 30 138 36 L140 58 Q140 65 132 65 L28 65 Q20 65 20 58 Z"
-        fill="#FFFFFF"
+        fill="currentColor"
+        fillOpacity="0.08"
         stroke="currentColor"
         strokeWidth="1.5"
       />
@@ -213,8 +223,9 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
         width="24"
         height="10"
         rx="2"
-        fill="#FEE2E2"
-        stroke="#B91C1C"
+        fill="#EF4444"
+        fillOpacity="0.35"
+        stroke="#DC2626"
         strokeWidth="1.2"
       />
       <rect
@@ -223,8 +234,9 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
         width="24"
         height="10"
         rx="2"
-        fill="#FEE2E2"
-        stroke="#B91C1C"
+        fill="#EF4444"
+        fillOpacity="0.35"
+        stroke="#DC2626"
         strokeWidth="1.2"
       />
       <rect
@@ -233,12 +245,12 @@ function DiagramSvg({ view }: { view: VehiclePhotoView }) {
         width="32"
         height="10"
         rx="1.5"
-        fill="#F8FAFC"
+        fill="none"
         stroke="currentColor"
         strokeWidth="1.2"
       />
-      <rect x="25" y="65" width="16" height="9" rx="2" fill="#1E293B" />
-      <rect x="119" y="65" width="16" height="9" rx="2" fill="#1E293B" />
+      <rect x="25" y="65" width="16" height="9" rx="2" fill="currentColor" />
+      <rect x="119" y="65" width="16" height="9" rx="2" fill="currentColor" />
     </svg>
   );
 }
@@ -281,7 +293,7 @@ export function VehicleDiagrams({
   return (
     <div className="space-y-3">
       {uploadError && (
-        <div className="px-3 py-2 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
+        <div className="px-3 py-2 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200">
           {uploadError}
         </div>
       )}
@@ -295,23 +307,24 @@ export function VehicleDiagrams({
           return (
             <div
               key={item.key}
-              className="border border-slate-200 rounded-lg p-3 bg-white flex flex-col justify-between gap-3"
+              className="bdt-panel rounded-lg p-3 flex flex-col justify-between gap-3"
             >
               <div>
                 <div className="flex items-baseline justify-between gap-2 mb-1">
-                  <span className="text-xs font-semibold text-slate-800">{item.label}</span>
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-xs font-semibold">{item.label}</span>
+                  <span className="text-[11px] bdt-text-muted">
                     {hasPhoto ? 'Foto anexada' : 'Sem foto'}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-500 mb-2.5">{item.description}</p>
+                <p className="text-[11px] bdt-text-muted mb-2.5">{item.description}</p>
 
-                <div className="h-32 w-full rounded-md border border-slate-200 bg-slate-50/70 overflow-hidden flex items-center justify-center">
+                <div className="h-32 w-full rounded-md bdt-panel-subtle overflow-hidden flex items-center justify-center">
                   {hasPhoto ? (
                     <button
                       type="button"
                       onClick={() => setPreviewView(item.key)}
-                      className="w-full h-full block focus-visible:outline-2 focus-visible:outline-[#0B3B66]"
+                      className="w-full h-full block focus-visible:outline-2"
+                      style={{ outlineColor: 'var(--accent)' }}
                       title={`Ampliar foto: ${item.label}`}
                     >
                       <img
@@ -345,7 +358,7 @@ export function VehicleDiagrams({
                     type="button"
                     disabled={isProcessing}
                     onClick={() => inputRefs.current[item.key]?.click()}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded-md hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap"
+                    className="bdt-btn-secondary flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md disabled:opacity-60 transition-colors whitespace-nowrap"
                   >
                     {hasPhoto ? (
                       <RefreshCw className="w-3.5 h-3.5 shrink-0" />
@@ -368,9 +381,9 @@ export function VehicleDiagrams({
                     onClick={() => setPreviewView(item.key)}
                     aria-label={`Ampliar foto ${item.label}`}
                     title="Ampliar foto"
-                    className="inline-flex items-center justify-center p-1.5 text-slate-600 border border-slate-300 bg-white rounded-md hover:bg-slate-50 transition-colors shrink-0"
+                    className="bdt-btn-secondary inline-flex items-center justify-center min-w-[44px] sm:min-w-[38px] p-2 rounded-md transition-colors shrink-0"
                   >
-                    <Maximize2 className="w-3.5 h-3.5" />
+                    <Maximize2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                   </button>
                 )}
 
@@ -380,9 +393,9 @@ export function VehicleDiagrams({
                     onClick={() => onChangePhoto(item.key, '')}
                     aria-label={`Remover foto ${item.label}`}
                     title="Remover foto"
-                    className="inline-flex items-center justify-center p-1.5 text-red-700 border border-red-200 bg-white rounded-md hover:bg-red-50 transition-colors shrink-0"
+                    className="inline-flex items-center justify-center min-w-[44px] sm:min-w-[38px] min-h-[44px] sm:min-h-[38px] p-2 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 bg-transparent rounded-md hover:bg-red-50 dark:hover:bg-red-950/60 transition-colors shrink-0"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                   </button>
                 )}
               </div>
@@ -393,38 +406,38 @@ export function VehicleDiagrams({
 
       {previewView && previewSrc && previewMeta && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label={`Foto da vistoria - ${previewMeta.label}`}
           onClick={() => setPreviewView(null)}
         >
           <div
-            className="bg-white border border-slate-200 rounded-lg max-w-3xl w-full overflow-hidden"
+            className="bdt-panel rounded-lg max-w-3xl w-full max-h-[90dvh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div className="px-4 py-3 border-b bdt-border flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900">
+                <h3 className="text-sm font-semibold">
                   Foto de Perímetro — {previewMeta.label}
                 </h3>
-                <p className="text-xs text-slate-500">{previewMeta.description}</p>
+                <p className="text-xs bdt-text-muted">{previewMeta.description}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setPreviewView(null)}
                 aria-label="Fechar visualização"
-                className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center bdt-text-muted hover:opacity-80 rounded"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="bg-slate-100 p-4 flex items-center justify-center max-h-[75vh] overflow-auto">
+            <div className="bdt-panel-subtle border-0 p-4 flex items-center justify-center flex-1 overflow-auto">
               <img
                 src={previewSrc}
                 alt={`Foto ampliada - ${previewMeta.label}`}
                 referrerPolicy="no-referrer"
-                className="max-w-full max-h-[68vh] object-contain rounded border border-slate-200 bg-white"
+                className="max-w-full max-h-[68dvh] object-contain rounded border bdt-border"
               />
             </div>
           </div>

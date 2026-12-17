@@ -31,13 +31,6 @@ function formatReleaseLabel(status: TrafficBulletin['fleetReleased']): string {
   return 'Pendente';
 }
 
-function formatSeverityLabel(sev: BulletinTrip['roadConditionSeverity']): string {
-  if (sev === 'livre') return 'Livre';
-  if (sev === 'moderado') return 'Moderado';
-  if (sev === 'critico') return 'Crítico';
-  return 'Não verificado';
-}
-
 function buildStandaloneHtmlReport(bulletin: TrafficBulletin, trips: BulletinTrip[]): string {
   const tireRowsHtml = TIRE_ROWS.map((row) => {
     const cells = TIRE_COLUMNS.map((col) => {
@@ -70,16 +63,14 @@ function buildStandaloneHtmlReport(bulletin: TrafficBulletin, trips: BulletinTri
             (t) => `
           <tr>
             <td>${escapeHtml(t.destination)}</td>
-            <td style="font-family:monospace;">${escapeHtml(t.serviceOrderNumber || '—')}</td>
+            <td>${escapeHtml(t.serviceOrderNumber || '—')}</td>
+            <td>${escapeHtml(t.mechanic || '—')}</td>
             <td style="font-family:monospace;">${escapeHtml(t.departureTime || '—')}</td>
             <td style="font-family:monospace;text-align:right;">${escapeHtml(t.departureKm)}</td>
             <td style="font-family:monospace;">${escapeHtml(t.arrivalTime || '—')}</td>
             <td style="font-family:monospace;text-align:right;">${escapeHtml(t.arrivalKm)}</td>
             <td>${escapeHtml(t.serviceExecuted || '—')}</td>
             <td style="font-family:monospace;">${escapeHtml(t.nextDepartureTime || '—')}</td>
-            <td>${escapeHtml(formatSeverityLabel(t.roadConditionSeverity))}${
-              t.roadConditionSummary ? ` — ${escapeHtml(t.roadConditionSummary)}` : ''
-            }</td>
           </tr>
         `
           )
@@ -195,7 +186,7 @@ function buildStandaloneHtmlReport(bulletin: TrafficBulletin, trips: BulletinTri
     <table>
       <thead>
         <tr>
-          <th>Destino</th><th>Nº O.S.</th><th>Saída</th><th>KM Partida</th><th>Chegada</th><th>KM Chegada</th><th>Serviço Executado</th><th>Hora Saída</th><th>Condição da Via</th>
+          <th>Cliente</th><th>Local</th><th>Mecânico</th><th>Saída</th><th>KM Partida</th><th>Chegada</th><th>KM Chegada</th><th>Serviço Executado</th><th>Hora Saída</th>
         </tr>
       </thead>
       <tbody>${tripRowsHtml}</tbody>
@@ -454,15 +445,13 @@ function downloadSingleBulletinPdf(bulletin: TrafficBulletin, trips: BulletinTri
       : trips.map((t) => [
           t.destination,
           t.serviceOrderNumber || '—',
+          t.mechanic || '—',
           t.departureTime || '—',
           String(t.departureKm),
           t.arrivalTime || '—',
           String(t.arrivalKm),
           t.serviceExecuted || '—',
           t.nextDepartureTime || '—',
-          `${formatSeverityLabel(t.roadConditionSeverity)}${
-            t.roadConditionSummary ? ` — ${t.roadConditionSummary}` : ''
-          }`,
         ]);
 
   autoTable(doc, {
@@ -470,15 +459,15 @@ function downloadSingleBulletinPdf(bulletin: TrafficBulletin, trips: BulletinTri
     margin: { left: margin, right: margin },
     head: [
       [
-        'Destino',
-        'Nº O.S.',
+        'Cliente',
+        'Local',
+        'Mecânico',
         'Saída',
         'KM Part.',
         'Chegada',
         'KM Cheg.',
         'Serviço Executado',
         'Hora Saída',
-        'Condição da Via',
       ],
     ],
     body: tripRows,
@@ -565,48 +554,48 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 print:static print:bg-white print:p-0"
+      className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-2 sm:p-4 print:static print:bg-white print:p-0"
       role="dialog"
       aria-modal="true"
       aria-label="Relatório do Boletim Diário de Tráfego"
     >
-      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:rounded-none">
+      <div className="bdt-panel rounded-lg w-full max-w-5xl max-h-[92dvh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:rounded-none">
         {/* Modal Toolbar (Hidden in print) */}
-        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 no-print">
+        <div className="px-4 py-3 border-b bdt-border bdt-panel-subtle border-x-0 border-t-0 flex flex-wrap items-center justify-between gap-3 no-print">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">
+            <h2 className="text-sm font-semibold">
               Relatório BDT — <span className="font-mono">{bulletin.bulletinNumber}</span>
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs bdt-text-muted">
               Pré-visualização completa para impressão ou salvamento em arquivo local
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={handleSaveHtml}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
+              className="bdt-btn-secondary flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Salvar Localmente (.html)</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>Salvar (.html)</span>
             </button>
 
             <button
               type="button"
               onClick={handleSaveJson}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
+              className="bdt-btn-secondary flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap"
             >
-              <FileJson className="w-3.5 h-3.5" />
-              <span>Salvar Dados (.json)</span>
+              <FileJson className="w-3.5 h-3.5 shrink-0" />
+              <span>Dados (.json)</span>
             </button>
 
             <button
               type="button"
               onClick={handleSavePdf}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B3B66] text-white rounded-md hover:bg-[#082D4F] transition-colors whitespace-nowrap"
+              className="bdt-btn-primary flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap"
             >
-              <Printer className="w-3.5 h-3.5" />
+              <Printer className="w-3.5 h-3.5 shrink-0" />
               <span>Imprimir / Salvar PDF</span>
             </button>
 
@@ -614,7 +603,7 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
               type="button"
               onClick={onClose}
               aria-label="Fechar relatório"
-              className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+              className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] inline-flex items-center justify-center bdt-text-muted hover:opacity-80 rounded"
             >
               <X className="w-5 h-5" />
             </button>
@@ -622,19 +611,19 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
         </div>
 
         {/* Printable Report Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-8 print:overflow-visible print:p-0">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-8 print:overflow-visible print:p-0">
           {/* Page 1: Inspection Checklist */}
           <section className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#0B3B66] pb-3">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 pb-3" style={{ borderColor: 'var(--accent)' }}>
               <div>
-                <h3 className="text-base font-bold text-[#0B3B66]">
+                <h3 className="text-base font-bold" style={{ color: 'var(--accent-soft-text)' }}>
                   CHECK LIST DE INSPEÇÃO VEICULAR — USO DIÁRIO
                 </h3>
-                <p className="text-xs text-slate-600">
+                <p className="text-xs bdt-text-secondary">
                   IATR Gestão em Frotas · Segurança e Conservação
                 </p>
               </div>
-              <div className="text-right font-mono text-xs text-slate-800 tabular-nums">
+              <div className="text-left sm:text-right font-mono text-xs bdt-text-secondary tabular-nums">
                 <div>BDT Nº: {bulletin.bulletinNumber}</div>
                 <div>
                   Data: {bulletin.date} · Status:{' '}
@@ -643,42 +632,42 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="border border-slate-300 p-2 rounded">
-                <span className="block text-slate-500">Placa</span>
-                <span className="font-mono font-semibold text-slate-900">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+              <div className="bdt-panel-subtle p-2 rounded">
+                <span className="block bdt-text-muted">Placa</span>
+                <span className="font-mono font-semibold">
                   {bulletin.plate || '—'}
                 </span>
               </div>
-              <div className="border border-slate-300 p-2 rounded">
-                <span className="block text-slate-500">Modelo</span>
-                <span className="font-semibold text-slate-900">{bulletin.model || '—'}</span>
+              <div className="bdt-panel-subtle p-2 rounded">
+                <span className="block bdt-text-muted">Modelo</span>
+                <span className="font-semibold">{bulletin.model || '—'}</span>
               </div>
-              <div className="border border-slate-300 p-2 rounded">
-                <span className="block text-slate-500">Cor / Ano</span>
-                <span className="font-semibold text-slate-900">
+              <div className="bdt-panel-subtle p-2 rounded">
+                <span className="block bdt-text-muted">Cor / Ano</span>
+                <span className="font-semibold">
                   {bulletin.color || '—'} / {bulletin.year || '—'}
                 </span>
               </div>
-              <div className="border border-slate-300 p-2 rounded">
-                <span className="block text-slate-500">KM Atual</span>
-                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+              <div className="bdt-panel-subtle p-2 rounded">
+                <span className="block bdt-text-muted">KM Atual</span>
+                <span className="font-mono font-semibold tabular-nums">
                   {bulletin.currentKm} km
                 </span>
               </div>
-              <div className="border border-slate-300 p-2 rounded col-span-2">
-                <span className="block text-slate-500">Motorista / Condutor</span>
-                <span className="font-semibold text-slate-900">
+              <div className="bdt-panel-subtle p-2 rounded sm:col-span-2">
+                <span className="block bdt-text-muted">Motorista / Condutor</span>
+                <span className="font-semibold">
                   {bulletin.driverName || '—'}
                 </span>
               </div>
-              <div className="border border-slate-300 p-2 rounded">
-                <span className="block text-slate-500">Setor</span>
-                <span className="font-semibold text-slate-900">{bulletin.sector || '—'}</span>
+              <div className="bdt-panel-subtle p-2 rounded">
+                <span className="block bdt-text-muted">Setor</span>
+                <span className="font-semibold">{bulletin.sector || '—'}</span>
               </div>
-              <div className="border border-slate-300 p-2 rounded">
-                <span className="block text-slate-500">Combustível</span>
-                <span className="font-mono font-semibold text-slate-900 tabular-nums">
+              <div className="bdt-panel-subtle p-2 rounded">
+                <span className="block bdt-text-muted">Combustível</span>
+                <span className="font-mono font-semibold tabular-nums">
                   {bulletin.fuelInitial}% → {bulletin.fuelFinal}%{' '}
                   {bulletin.refueled ? `(+${bulletin.refueledLiters}L)` : ''}
                 </span>
@@ -687,7 +676,7 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
 
             {VEHICLE_PHOTO_VIEWS.some((v) => Boolean(bulletin.vehiclePhotos?.[v.key])) && (
               <div>
-                <h4 className="text-xs font-bold text-[#0B3B66] mb-1.5">
+                <h4 className="text-xs font-bold mb-1.5" style={{ color: 'var(--accent-soft-text)' }}>
                   Registro Fotográfico de Lataria e Perímetro
                 </h4>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -697,14 +686,14 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
                     return (
                       <div
                         key={view.key}
-                        className="border border-slate-300 rounded p-2 bg-white space-y-1.5"
+                        className="bdt-panel-subtle rounded p-2 space-y-1.5"
                       >
-                        <div className="text-[11px] font-semibold text-slate-800">{view.label}</div>
+                        <div className="text-[11px] font-semibold">{view.label}</div>
                         <img
                           src={src}
                           alt={`Foto da vistoria - ${view.label}`}
                           referrerPolicy="no-referrer"
-                          className="w-full h-24 object-cover rounded border border-slate-200"
+                          className="w-full h-24 object-cover rounded border bdt-border"
                         />
                       </div>
                     );
@@ -714,53 +703,55 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
             )}
 
             <div>
-              <h4 className="text-xs font-bold text-[#0B3B66] mb-1.5">
+              <h4 className="text-xs font-bold mb-1.5" style={{ color: 'var(--accent-soft-text)' }}>
                 Pneus / Rodas (S = OK · N = Não existente · A = Avariado)
               </h4>
-              <table className="w-full border-collapse border border-slate-300 text-xs">
-                <thead>
-                  <tr className="bg-slate-100">
-                    <th className="border border-slate-300 px-2.5 py-1.5 text-left">Item</th>
-                    {TIRE_COLUMNS.map((col) => (
-                      <th
-                        key={col.key}
-                        className="border border-slate-300 px-2 py-1.5 text-center"
-                      >
-                        {col.label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {TIRE_ROWS.map((row) => (
-                    <tr key={row.id}>
-                      <td className="border border-slate-300 px-2.5 py-1">{row.label}</td>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse border bdt-border text-xs">
+                  <thead>
+                    <tr className="bdt-panel-subtle">
+                      <th className="border bdt-border px-2.5 py-1.5 text-left">Item</th>
                       {TIRE_COLUMNS.map((col) => (
-                        <td
+                        <th
                           key={col.key}
-                          className="border border-slate-300 px-2 py-1 text-center font-mono font-semibold"
+                          className="border bdt-border px-2 py-1.5 text-center"
                         >
-                          {bulletin.tires[`${row.id}_${col.key}`] || '—'}
-                        </td>
+                          {col.label}
+                        </th>
                       ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {TIRE_ROWS.map((row) => (
+                      <tr key={row.id}>
+                        <td className="border bdt-border px-2.5 py-1">{row.label}</td>
+                        {TIRE_COLUMNS.map((col) => (
+                          <td
+                            key={col.key}
+                            className="border bdt-border px-2 py-1 text-center font-mono font-semibold"
+                          >
+                            {bulletin.tires[`${row.id}_${col.key}`] || '—'}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {CHECKLIST_SECTIONS.map((sec) => (
-                <div key={sec.id} className="border border-slate-300 rounded overflow-hidden">
-                  <div className="bg-[#0B3B66] text-white px-2.5 py-1 text-xs font-semibold">
+                <div key={sec.id} className="border bdt-border rounded overflow-hidden">
+                  <div className="bdt-section-header px-2.5 py-1 text-xs font-semibold">
                     {sec.title}
                   </div>
                   <table className="w-full border-collapse text-xs">
                     <tbody>
                       {sec.items.map((item) => (
-                        <tr key={item.id} className="border-t border-slate-200">
-                          <td className="px-2.5 py-1 text-slate-800">{item.label}</td>
-                          <td className="px-2.5 py-1 text-center font-mono font-bold w-10 border-l border-slate-200">
+                        <tr key={item.id} className="border-t bdt-border">
+                          <td className="px-2.5 py-1">{item.label}</td>
+                          <td className="px-2.5 py-1 text-center font-mono font-bold w-10 border-l bdt-border">
                             {bulletin.checklist[item.id] || '—'}
                           </td>
                         </tr>
@@ -771,23 +762,23 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
               ))}
             </div>
 
-            <div className="border border-slate-300 p-3 rounded text-xs space-y-1">
-              <div className="font-semibold text-slate-700">Observações / Avarias Encontradas</div>
-              <div className="text-slate-900">
+            <div className="bdt-panel-subtle p-3 rounded text-xs space-y-1">
+              <div className="font-semibold bdt-text-secondary">Observações / Avarias Encontradas</div>
+              <div>
                 {bulletin.observations || 'Nenhuma observação registrada.'}
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div className="border border-slate-300 p-2.5 rounded">
-                <span className="block text-slate-500">Assinatura do Gestor da Frota</span>
-                <span className="font-semibold text-slate-900">
+              <div className="bdt-panel-subtle p-2.5 rounded">
+                <span className="block bdt-text-muted">Assinatura do Gestor da Frota</span>
+                <span className="font-semibold">
                   {bulletin.fleetManagerSignature || '—'}
                 </span>
               </div>
-              <div className="border border-slate-300 p-2.5 rounded">
-                <span className="block text-slate-500">Uso da Frota</span>
-                <span className="font-semibold text-slate-900">
+              <div className="bdt-panel-subtle p-2.5 rounded">
+                <span className="block bdt-text-muted">Uso da Frota</span>
+                <span className="font-semibold">
                   {formatReleaseLabel(bulletin.fleetReleased)}
                   {bulletin.fleetReleased === 'nao_liberado' && bulletin.notReleasedReason
                     ? ` — ${bulletin.notReleasedReason}`
@@ -798,68 +789,68 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
           </section>
 
           {/* Page 2: Daily Trip Log */}
-          <section className="space-y-4 pt-6 border-t-2 border-dashed border-slate-300 print:border-t-0 print:pt-0 print:break-before-page">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#0B3B66] pb-2">
-              <h3 className="text-base font-bold text-[#0B3B66]">
+          <section className="space-y-4 pt-6 border-t-2 border-dashed bdt-border print:border-t-0 print:pt-0 print:break-before-page">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 pb-2" style={{ borderColor: 'var(--accent)' }}>
+              <h3 className="text-base font-bold" style={{ color: 'var(--accent-soft-text)' }}>
                 REGISTRO DOS DESLOCAMENTOS DO DIA
               </h3>
-              <span className="font-mono text-xs text-slate-700 tabular-nums">
+              <span className="font-mono text-xs bdt-text-secondary tabular-nums">
                 BDT Nº {bulletin.bulletinNumber} · Total percorrido: {totalDistanceKm} km
               </span>
             </div>
 
-            <table className="w-full border-collapse border border-slate-300 text-xs">
-              <thead>
-                <tr className="bg-slate-100">
-                  <th className="border border-slate-300 px-2.5 py-1.5 text-left">
-                    Endereço Residência
-                  </th>
-                  <th className="border border-slate-300 px-2 py-1.5 text-left">Hora Saída</th>
-                  <th className="border border-slate-300 px-2 py-1.5 text-right">KM Saída</th>
-                  <th className="border border-slate-300 px-2 py-1.5 text-left">
-                    Chegada na Empresa
-                  </th>
-                  <th className="border border-slate-300 px-2 py-1.5 text-right">KM Chegada</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td className="border border-slate-300 px-2.5 py-1.5">
-                    {bulletin.residenceAddress || '—'}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5 font-mono">
-                    {bulletin.residenceDepartureTime || '—'}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5 font-mono text-right tabular-nums">
-                    {bulletin.residenceDepartureKm}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5 font-mono">
-                    {bulletin.companyArrivalTime || '—'}
-                  </td>
-                  <td className="border border-slate-300 px-2 py-1.5 font-mono text-right tabular-nums">
-                    {bulletin.companyArrivalKm}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse border bdt-border text-xs">
+                <thead>
+                  <tr className="bdt-panel-subtle">
+                    <th className="border bdt-border px-2.5 py-1.5 text-left">
+                      Endereço Residência
+                    </th>
+                    <th className="border bdt-border px-2 py-1.5 text-left">Hora Saída</th>
+                    <th className="border bdt-border px-2 py-1.5 text-right">KM Saída</th>
+                    <th className="border bdt-border px-2 py-1.5 text-left">
+                      Chegada na Empresa
+                    </th>
+                    <th className="border bdt-border px-2 py-1.5 text-right">KM Chegada</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="border bdt-border px-2.5 py-1.5">
+                      {bulletin.residenceAddress || '—'}
+                    </td>
+                    <td className="border bdt-border px-2 py-1.5 font-mono">
+                      {bulletin.residenceDepartureTime || '—'}
+                    </td>
+                    <td className="border bdt-border px-2 py-1.5 font-mono text-right tabular-nums">
+                      {bulletin.residenceDepartureKm}
+                    </td>
+                    <td className="border bdt-border px-2 py-1.5 font-mono">
+                      {bulletin.companyArrivalTime || '—'}
+                    </td>
+                    <td className="border bdt-border px-2 py-1.5 font-mono text-right tabular-nums">
+                      {bulletin.companyArrivalKm}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse border border-slate-300 text-xs">
+              <table className="w-full border-collapse border bdt-border text-xs">
                 <thead>
-                  <tr className="bg-slate-100">
-                    <th className="border border-slate-300 px-2 py-1.5 text-left">Destino</th>
-                    <th className="border border-slate-300 px-2 py-1.5 text-left">Nº O.S.</th>
-                    <th className="border border-slate-300 px-2 py-1.5 text-left">Saída</th>
-                    <th className="border border-slate-300 px-2 py-1.5 text-right">KM Part.</th>
-                    <th className="border border-slate-300 px-2 py-1.5 text-left">Chegada</th>
-                    <th className="border border-slate-300 px-2 py-1.5 text-right">KM Cheg.</th>
-                    <th className="border border-slate-300 px-2 py-1.5 text-left">
+                  <tr className="bdt-panel-subtle">
+                    <th className="border bdt-border px-2 py-1.5 text-left">Cliente</th>
+                    <th className="border bdt-border px-2 py-1.5 text-left">Local</th>
+                    <th className="border bdt-border px-2 py-1.5 text-left">Mecânico</th>
+                    <th className="border bdt-border px-2 py-1.5 text-left">Saída</th>
+                    <th className="border bdt-border px-2 py-1.5 text-right">KM Part.</th>
+                    <th className="border bdt-border px-2 py-1.5 text-left">Chegada</th>
+                    <th className="border bdt-border px-2 py-1.5 text-right">KM Cheg.</th>
+                    <th className="border bdt-border px-2 py-1.5 text-left">
                       Serviço Executado
                     </th>
-                    <th className="border border-slate-300 px-2 py-1.5 text-left">Hora Saída</th>
-                    <th className="border border-slate-300 px-2 py-1.5 text-left">
-                      Condição da Via
-                    </th>
+                    <th className="border bdt-border px-2 py-1.5 text-left">Hora Saída</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -867,7 +858,7 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
                     <tr>
                       <td
                         colSpan={9}
-                        className="border border-slate-300 px-3 py-6 text-center text-slate-500"
+                        className="border bdt-border px-3 py-6 text-center bdt-text-muted"
                       >
                         Nenhum deslocamento registrado neste boletim.
                       </td>
@@ -875,33 +866,30 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
                   ) : (
                     trips.map((t) => (
                       <tr key={t.id}>
-                        <td className="border border-slate-300 px-2 py-1.5">{t.destination}</td>
-                        <td className="border border-slate-300 px-2 py-1.5 font-mono">
+                        <td className="border bdt-border px-2 py-1.5">{t.destination}</td>
+                        <td className="border bdt-border px-2 py-1.5">
                           {t.serviceOrderNumber || '—'}
                         </td>
-                        <td className="border border-slate-300 px-2 py-1.5 font-mono">
+                        <td className="border bdt-border px-2 py-1.5">
+                          {t.mechanic || '—'}
+                        </td>
+                        <td className="border bdt-border px-2 py-1.5 font-mono">
                           {t.departureTime || '—'}
                         </td>
-                        <td className="border border-slate-300 px-2 py-1.5 font-mono text-right tabular-nums">
+                        <td className="border bdt-border px-2 py-1.5 font-mono text-right tabular-nums">
                           {t.departureKm}
                         </td>
-                        <td className="border border-slate-300 px-2 py-1.5 font-mono">
+                        <td className="border bdt-border px-2 py-1.5 font-mono">
                           {t.arrivalTime || '—'}
                         </td>
-                        <td className="border border-slate-300 px-2 py-1.5 font-mono text-right tabular-nums">
+                        <td className="border bdt-border px-2 py-1.5 font-mono text-right tabular-nums">
                           {t.arrivalKm}
                         </td>
-                        <td className="border border-slate-300 px-2 py-1.5">
+                        <td className="border bdt-border px-2 py-1.5">
                           {t.serviceExecuted || '—'}
                         </td>
-                        <td className="border border-slate-300 px-2 py-1.5 font-mono">
+                        <td className="border bdt-border px-2 py-1.5 font-mono">
                           {t.nextDepartureTime || '—'}
-                        </td>
-                        <td className="border border-slate-300 px-2 py-1.5">
-                          <span className="font-semibold">
-                            {formatSeverityLabel(t.roadConditionSeverity)}
-                          </span>
-                          {t.roadConditionSummary ? ` — ${t.roadConditionSummary}` : ''}
                         </td>
                       </tr>
                     ))
@@ -911,21 +899,21 @@ export function BdtReportModal({ bulletin, trips, onClose }: BdtReportModalProps
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div className="border border-slate-300 p-2.5 rounded">
-                <span className="block text-slate-500">Motorista / Condutor</span>
-                <span className="font-semibold text-slate-900">
+              <div className="bdt-panel-subtle p-2.5 rounded">
+                <span className="block bdt-text-muted">Motorista / Condutor</span>
+                <span className="font-semibold">
                   {bulletin.driverSignature || bulletin.driverName || '—'}
                 </span>
               </div>
-              <div className="border border-slate-300 p-2.5 rounded">
-                <span className="block text-slate-500">Equipe</span>
-                <span className="font-semibold text-slate-900">{bulletin.team || '—'}</span>
+              <div className="bdt-panel-subtle p-2.5 rounded">
+                <span className="block bdt-text-muted">Equipe</span>
+                <span className="font-semibold">{bulletin.team || '—'}</span>
               </div>
             </div>
 
-            <div className="border border-slate-300 p-3 rounded text-xs space-y-1">
-              <div className="font-semibold text-slate-700">Demais Observações</div>
-              <div className="text-slate-900">
+            <div className="bdt-panel-subtle p-3 rounded text-xs space-y-1">
+              <div className="font-semibold bdt-text-secondary">Demais Observações</div>
+              <div>
                 {bulletin.additionalObservations || 'Nenhuma observação adicional.'}
               </div>
             </div>

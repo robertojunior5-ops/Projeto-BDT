@@ -307,6 +307,144 @@
         }
       },
       "required": ["ownerId", "corridorName", "cityRegion", "createdAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Registro de administrador autorizado no Firestore para controle de acesso RBAC a backups em nuvem.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "addedByUid", "createdAt"]
+    },
+    "CloudBackup": {
+      "title": "CloudBackup",
+      "description": "Metadados de snapshot completo de backup em nuvem do sistema BDT, restrito a administradores.",
+      "type": "object",
+      "properties": {
+        "appName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "formatVersion": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["manual", "automatic"]
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "authorEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "counts": {
+          "type": "object",
+          "description": "Contagens de registros por coleção (users, bulletins, trips, vehicles, auditLogs, settings)."
+        },
+        "checksumSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "appName",
+        "formatVersion",
+        "type",
+        "createdAtIso",
+        "createdAtMs",
+        "authorUid",
+        "authorName",
+        "authorEmail",
+        "sizeBytes",
+        "chunkCount",
+        "counts",
+        "checksumSha256",
+        "createdAt"
+      ]
+    },
+    "CloudBackupChunk": {
+      "title": "CloudBackupChunk",
+      "description": "Fragmento serializado do snapshot JSON de backup vinculado a um documento pai em /backups.",
+      "type": "object",
+      "properties": {
+        "backupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 650000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["backupId", "authorUid", "index", "data", "createdAt"]
     }
   },
   "firestore": {
@@ -339,6 +477,24 @@
         "$ref": "#/entities/RoadBookmark"
       },
       "description": "Corredores viários monitorados salvos pelo usuário."
+    },
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminGrant"
+      },
+      "description": "Lista confiável de administradores autorizados a gerenciar backups em nuvem."
+    },
+    "/backups/{backupId}": {
+      "schema": {
+        "$ref": "#/entities/CloudBackup"
+      },
+      "description": "Metadados dos backups completos do sistema BDT na nuvem (somente administradores)."
+    },
+    "/backups/{backupId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "#/entities/CloudBackupChunk"
+      },
+      "description": "Partes do conteúdo JSON do snapshot de backup (somente administradores)."
     }
   }
 }

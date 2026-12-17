@@ -109,10 +109,10 @@ export function BulletinHistoryView({
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight text-balance">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-balance">
             Histórico de Boletins Diários de Tráfego
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm bdt-text-secondary">
             {canAccessReports
               ? `Visualização completa da frota · ${bulletins.length} BDT(s) registrados no sistema (${filtered.length} no filtro aplicado).`
               : 'Consulte seus boletins salvos e reabra rascunhos em preenchimento.'}
@@ -125,9 +125,9 @@ export function BulletinHistoryView({
               type="button"
               disabled={Boolean(loadingAdminReport) || hasInvalidDateRange}
               onClick={handlePreviewAdminReport}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#0B3B66] text-white rounded-md hover:bg-[#082D4F] disabled:opacity-60 transition-colors whitespace-nowrap"
+              className="w-full sm:w-auto bdt-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md disabled:opacity-60 transition-colors whitespace-nowrap"
             >
-              <FileBarChart2 className="w-4 h-4" />
+              <FileBarChart2 className="w-4 h-4 shrink-0" />
               <span>
                 {loadingAdminReport
                   ? 'Gerando Pré-visualização...'
@@ -139,41 +139,41 @@ export function BulletinHistoryView({
       </div>
 
       {/* Indexed Filter Bar */}
-      <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-4">
+      <section className="bdt-panel rounded-lg p-4 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Placa</label>
+            <label className="block text-xs font-medium bdt-text-secondary mb-1">Placa</label>
             <input
               type="text"
               value={plateFilter}
               onChange={(e) => setPlateFilter(e.target.value.toUpperCase())}
               placeholder="Ex: ABC-1D23"
-              className="w-full px-3 py-2 text-sm font-mono uppercase bg-white border border-slate-300 rounded-md"
+              className="w-full px-3 py-2 font-mono uppercase bdt-input rounded-md"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Data Inicial</label>
+            <label className="block text-xs font-medium bdt-text-secondary mb-1">Data Inicial</label>
             <input
               type="date"
               value={startDateFilter}
               onChange={(e) => setStartDateFilter(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md"
+              className="w-full px-3 py-2 font-mono bdt-input rounded-md"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Data Final</label>
+            <label className="block text-xs font-medium bdt-text-secondary mb-1">Data Final</label>
             <input
               type="date"
               value={endDateFilter}
               onChange={(e) => setEndDateFilter(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-md"
+              className="w-full px-3 py-2 font-mono bdt-input rounded-md"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">
+            <label className="block text-xs font-medium bdt-text-secondary mb-1">
               Nome do Motorista
             </label>
             <input
@@ -181,21 +181,21 @@ export function BulletinHistoryView({
               value={driverFilter}
               onChange={(e) => setDriverFilter(e.target.value)}
               placeholder="Ex: Carlos Silva"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+              className="w-full px-3 py-2 bdt-input rounded-md"
             />
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t bdt-border">
           <div className="flex flex-wrap items-center gap-2 flex-1">
-            <div className="relative flex-1 min-w-[220px] max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <div className="relative flex-1 min-w-0 sm:min-w-[220px] max-w-md w-full">
+              <Search className="w-4 h-4 bdt-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Buscar por Nº BDT, modelo ou setor..."
-                className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-300 rounded-md"
+                className="w-full pl-9 pr-3 py-2 bdt-input rounded-md"
               />
             </div>
 
@@ -203,7 +203,7 @@ export function BulletinHistoryView({
               <button
                 type="button"
                 onClick={clearFilters}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-300 rounded-md bg-white hover:bg-slate-50 transition-colors"
+                className="bdt-btn-secondary inline-flex items-center gap-1 px-3 py-2 text-xs font-medium rounded-md transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Limpar filtros</span>
@@ -211,55 +211,62 @@ export function BulletinHistoryView({
             )}
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg self-start sm:self-auto">
-            {(['all', 'rascunho', 'finalizado'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  statusFilter === st
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {st === 'all' ? 'Todos' : st === 'rascunho' ? 'Rascunhos' : 'Finalizados'}
-              </button>
-            ))}
+          <div className="grid grid-cols-3 sm:flex items-center gap-1 p-1 bdt-panel-subtle rounded-lg w-full sm:w-auto">
+            {(['all', 'rascunho', 'finalizado'] as const).map((st) => {
+              const isSelected = statusFilter === st;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(st)}
+                  className="px-3 py-2 sm:py-1.5 min-h-[44px] sm:min-h-[32px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 text-center"
+                  style={
+                    isSelected
+                      ? {
+                          backgroundColor: 'var(--surface-panel)',
+                          color: 'var(--text-primary)',
+                        }
+                      : { color: 'var(--text-muted)' }
+                  }
+                >
+                  {st === 'all' ? 'Todos' : st === 'rascunho' ? 'Rascunhos' : 'Finalizados'}
+                </button>
+              );
+            })}
           </div>
         </div>
 
         {hasInvalidDateRange && (
-          <div className="p-2.5 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
+          <div className="p-2.5 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200">
             A data inicial não pode ser maior que a data final.
           </div>
         )}
 
         {adminReportError && (
-          <div className="p-2.5 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
+          <div className="p-2.5 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200">
             {adminReportError}
           </div>
         )}
       </section>
 
       {loading ? (
-        <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+        <div className="bdt-panel rounded-lg divide-y bdt-border">
           {Array.from({ length: 3 }).map((_, idx) => (
-            <div key={idx} className="p-4 animate-pulse flex justify-between">
-              <div className="space-y-2 w-64">
-                <div className="h-4 bg-slate-200 rounded w-40" />
-                <div className="h-3 bg-slate-100 rounded w-56" />
+            <div key={idx} className="p-4 animate-pulse flex justify-between gap-4">
+              <div className="space-y-2 flex-1 max-w-xs">
+                <div className="h-4 bdt-panel-subtle rounded w-40" />
+                <div className="h-3 bdt-panel-subtle rounded w-56" />
               </div>
-              <div className="h-8 bg-slate-200 rounded w-24" />
+              <div className="h-8 bdt-panel-subtle rounded w-24" />
             </div>
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-lg p-8 text-center space-y-3">
-          <p className="text-sm font-semibold text-slate-900">
+        <div className="bdt-panel rounded-lg p-8 text-center space-y-3">
+          <p className="text-sm font-semibold">
             Nenhum Boletim Diário de Tráfego encontrado
           </p>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs bdt-text-muted">
             {hasActiveFilters
               ? 'Ajuste ou limpe os filtros de placa, período ou motorista para visualizar outros registros.'
               : 'Preencha a inspeção veicular ou acesse a aba Deslocamentos para iniciar um novo boletim.'}
@@ -268,18 +275,114 @@ export function BulletinHistoryView({
             <button
               type="button"
               onClick={clearFilters}
-              className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 transition-colors"
+              className="bdt-btn-primary px-4 py-2 text-xs font-semibold rounded-md transition-colors"
             >
               Limpar Filtros
             </button>
           )}
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="overflow-x-auto">
+        <div className="bdt-panel rounded-lg overflow-hidden">
+          {/* Mobile stacked history cards */}
+          <div className="md:hidden divide-y bdt-border">
+            {filtered.map((item) => {
+              const isCurrent = item.id === activeBulletinId;
+              return (
+                <div key={item.id} className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono text-xs font-semibold break-all">
+                        {item.bulletinNumber}
+                      </div>
+                      <div className="text-xs bdt-text-muted font-mono tabular-nums mt-0.5">
+                        {item.date} · {item.plate || 'Sem placa'}
+                        {item.model ? ` · ${item.model}` : ''}
+                      </div>
+                    </div>
+                    <div className="text-xs font-medium shrink-0">
+                      {item.status === 'finalizado' ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Finalizado</span>
+                        </span>
+                      ) : (
+                        <span className="text-amber-700 dark:text-amber-300">Rascunho</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs bdt-panel-subtle rounded-md p-2.5">
+                    <div>
+                      <span className="block text-[11px] bdt-text-muted">Condutor</span>
+                      <span className="font-medium">{item.driverName || 'Não informado'}</span>
+                      {item.updatedByName && (
+                        <span className="block text-[11px] bdt-text-muted">
+                          Alt.: {item.updatedByName}
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <span className="block text-[11px] bdt-text-muted">Setor / KM</span>
+                      <span className="font-mono tabular-nums">
+                        {item.sector || '—'} · {item.currentKm} km
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onSelectBulletin(item)}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md transition-colors ${
+                        isCurrent ? 'bdt-btn-primary' : 'bdt-btn-secondary'
+                      }`}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isCurrent ? 'Aberto' : 'Abrir'}</span>
+                    </button>
+
+                    {canAccessReports && item.status === 'finalizado' && (
+                      <button
+                        type="button"
+                        onClick={() => onEditFinalizedBulletin(item)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] text-xs font-medium rounded-md border border-amber-400/60 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 hover:opacity-90 transition-colors"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Editar</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={openingReportId === item.id}
+                      onClick={() => onOpenReport(item)}
+                      className="bdt-btn-secondary flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md disabled:opacity-50 transition-colors"
+                    >
+                      <Printer className="w-3.5 h-3.5 shrink-0" />
+                      <span>{openingReportId === item.id ? 'Abrindo...' : 'Imprimir'}</span>
+                    </button>
+
+                    {item.status !== 'finalizado' && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteBulletin(item.id)}
+                        aria-label="Excluir rascunho"
+                        className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 rounded-md hover:bg-red-50 dark:hover:bg-red-950/60 transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop table */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                <tr className="bdt-panel-subtle border-x-0 border-t-0 text-xs font-semibold bdt-text-secondary">
                   <th className="py-3 px-4">Nº Boletim</th>
                   <th className="py-3 px-3">Data</th>
                   <th className="py-3 px-3">Placa / Veículo</th>
@@ -290,43 +393,43 @@ export function BulletinHistoryView({
                   <th className="py-3 px-4 text-right">Ações</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
+              <tbody className="divide-y bdt-border text-sm">
                 {filtered.map((item) => {
                   const isCurrent = item.id === activeBulletinId;
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900">
+                    <tr key={item.id}>
+                      <td className="py-3 px-4 font-mono text-xs font-semibold">
                         {item.bulletinNumber}
                       </td>
-                      <td className="py-3 px-3 font-mono text-xs text-slate-600 tabular-nums">
+                      <td className="py-3 px-3 font-mono text-xs bdt-text-muted tabular-nums">
                         {item.date}
                       </td>
-                      <td className="py-3 px-3 text-xs text-slate-800">
+                      <td className="py-3 px-3 text-xs">
                         <span className="font-mono font-semibold">{item.plate || 'Sem placa'}</span>
                         {item.model ? ` · ${item.model}` : ''}
                       </td>
-                      <td className="py-3 px-3 text-xs text-slate-700">
+                      <td className="py-3 px-3 text-xs bdt-text-secondary">
                         <div>{item.driverName || 'Não informado'}</div>
                         {item.updatedByName && (
-                          <div className="text-[11px] text-slate-500">
+                          <div className="text-[11px] bdt-text-muted">
                             Alt.: {item.updatedByName}
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-3 text-xs text-slate-600">
+                      <td className="py-3 px-3 text-xs bdt-text-muted">
                         {item.sector || '—'}
                       </td>
-                      <td className="py-3 px-3 font-mono text-xs text-slate-700 tabular-nums text-right">
+                      <td className="py-3 px-3 font-mono text-xs bdt-text-secondary tabular-nums text-right">
                         {item.currentKm}
                       </td>
                       <td className="py-3 px-3 text-xs font-medium">
                         {item.status === 'finalizado' ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-700">
+                          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
                             <Lock className="w-3.5 h-3.5" />
                             <span>Finalizado</span>
                           </span>
                         ) : (
-                          <span className="text-amber-700">Rascunho</span>
+                          <span className="text-amber-700 dark:text-amber-300">Rascunho</span>
                         )}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -335,9 +438,7 @@ export function BulletinHistoryView({
                             type="button"
                             onClick={() => onSelectBulletin(item)}
                             className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
-                              isCurrent
-                                ? 'bg-slate-900 text-white border-slate-900'
-                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              isCurrent ? 'bdt-btn-primary border-transparent' : 'bdt-btn-secondary'
                             }`}
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
@@ -349,7 +450,7 @@ export function BulletinHistoryView({
                               type="button"
                               onClick={() => onEditFinalizedBulletin(item)}
                               title="Editar boletim finalizado com registro de auditoria"
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-amber-400/60 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 hover:opacity-90 transition-colors"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                               <span>Editar</span>
@@ -361,7 +462,7 @@ export function BulletinHistoryView({
                             disabled={openingReportId === item.id}
                             onClick={() => onOpenReport(item)}
                             title="Exibir relatório BDT para imprimir ou salvar localmente"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors"
+                            className="bdt-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded disabled:opacity-50 transition-colors"
                           >
                             <Printer className="w-3.5 h-3.5" />
                             <span>
@@ -374,7 +475,7 @@ export function BulletinHistoryView({
                               type="button"
                               onClick={() => onDeleteBulletin(item.id)}
                               aria-label="Excluir rascunho"
-                              className="p-1.5 text-slate-400 hover:text-red-700 transition-colors"
+                              className="p-1.5 bdt-text-muted hover:text-red-700 dark:hover:text-red-400 transition-colors"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>

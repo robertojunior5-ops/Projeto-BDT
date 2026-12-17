@@ -14,10 +14,10 @@ export function FuelGauge({ label, value, disabled, onChange }: FuelGaugeProps) 
   const angle = -90 + (clamped / 100) * 180;
 
   return (
-    <div className="flex flex-col items-center p-4 border border-slate-200 rounded-lg bg-slate-50/50">
+    <div className="bdt-panel-subtle flex flex-col items-center p-4 rounded-lg">
       <div className="w-full flex items-center justify-between mb-2">
-        <span className="text-xs font-semibold text-slate-700 tracking-wide">{label}</span>
-        <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+        <span className="text-xs font-semibold bdt-text-secondary tracking-wide">{label}</span>
+        <span className="font-mono text-xs font-semibold tabular-nums">
           {clamped}%
         </span>
       </div>
@@ -53,23 +53,23 @@ export function FuelGauge({ label, value, disabled, onChange }: FuelGaugeProps) 
         />
 
         {/* Tick marks */}
-        <line x1="90" y1="14" x2="90" y2="25" stroke="#334155" strokeWidth="2" />
-        <text x="12" y="102" fontSize="12" fontWeight="700" fill="#0F172A">
+        <line x1="90" y1="14" x2="90" y2="25" stroke="currentColor" strokeOpacity="0.55" strokeWidth="2" />
+        <text x="12" y="102" fontSize="12" fontWeight="700" fill="currentColor">
           E
         </text>
-        <text x="160" y="102" fontSize="12" fontWeight="700" fill="#0F172A">
+        <text x="160" y="102" fontSize="12" fontWeight="700" fill="currentColor">
           F
         </text>
 
         {/* Needle */}
         <g transform={`translate(90, 88) rotate(${angle})`}>
-          <polygon points="-3.5,0 3.5,0 0,-58" fill="#0F172A" />
-          <circle cx="0" cy="0" r="6" fill="#0F172A" />
+          <polygon points="-3.5,0 3.5,0 0,-58" fill="currentColor" />
+          <circle cx="0" cy="0" r="6" fill="currentColor" />
         </g>
       </svg>
 
-      <div className="w-full mt-2 flex items-center gap-2">
-        <Fuel className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+      <div className="w-full mt-2 flex items-center gap-2 min-h-[44px] sm:min-h-[32px]">
+        <Fuel className="w-4 h-4 bdt-text-muted shrink-0" />
         <input
           type="range"
           min={0}
@@ -79,7 +79,8 @@ export function FuelGauge({ label, value, disabled, onChange }: FuelGaugeProps) 
           disabled={disabled}
           onChange={(e) => onChange(Number(e.target.value))}
           aria-label={`Ajustar nível de combustível ${label}`}
-          className="w-full accent-[#0B3B66] cursor-pointer disabled:opacity-50"
+          className="w-full h-7 sm:h-5 cursor-pointer disabled:opacity-50"
+          style={{ accentColor: 'var(--accent)' }}
         />
       </div>
     </div>

@@ -35,6 +35,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'robertojunior5@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     // =========================================================================
     // Entity Validation Blueprints
     // =========================================================================
@@ -151,6 +158,64 @@ service cloud.firestore {
         && data.cityRegion is string && data.cityRegion.size() >= 1 && data.cityRegion.size() <= 80
         && data.lat is number && data.lat >= -90 && data.lat <= 90
         && data.lon is number && data.lon >= -180 && data.lon <= 180
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminGrant(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'addedByUid', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == adminUid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isValidId(data.addedByUid)
+        && data.addedByUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCloudBackup(data) {
+      return data.keys().hasAll([
+          'appName', 'formatVersion', 'type', 'createdAtIso', 'createdAtMs',
+          'authorUid', 'authorName', 'authorEmail', 'sizeBytes', 'chunkCount',
+          'counts', 'checksumSha256', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'appName', 'formatVersion', 'type', 'createdAtIso', 'createdAtMs',
+          'authorUid', 'authorName', 'authorEmail', 'sizeBytes', 'chunkCount',
+          'counts', 'checksumSha256', 'createdAt'
+        ])
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 120
+        && data.formatVersion is int && data.formatVersion >= 1 && data.formatVersion <= 10
+        && data.type in ['manual', 'automatic']
+        && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 160
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 52428800
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 100
+        && data.counts is map
+        && data.counts.keys().hasAll(['users', 'bulletins', 'trips', 'vehicles', 'auditLogs', 'settings'])
+        && data.counts.keys().hasOnly(['users', 'bulletins', 'trips', 'vehicles', 'auditLogs', 'settings'])
+        && data.counts.users is int && data.counts.users >= 0
+        && data.counts.bulletins is int && data.counts.bulletins >= 0
+        && data.counts.trips is int && data.counts.trips >= 0
+        && data.counts.vehicles is int && data.counts.vehicles >= 0
+        && data.counts.auditLogs is int && data.counts.auditLogs >= 0
+        && data.counts.settings is int && data.counts.settings >= 0
+        && data.checksumSha256 is string && data.checksumSha256.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCloudBackupChunk(data, backupId) {
+      return data.keys().hasAll(['backupId', 'authorUid', 'index', 'data', 'createdAt'])
+        && data.keys().hasOnly(['backupId', 'authorUid', 'index', 'data', 'createdAt'])
+        && isValidId(data.backupId)
+        && data.backupId == backupId
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.index is int && data.index >= 0 && data.index < 100
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 650000
         && data.createdAt is timestamp;
     }
 
@@ -300,6 +365,50 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(bookmarkId) && isVerifiedUser() && existing().ownerId == request.auth.uid;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin() && existing().uid is string;
+      allow create: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminGrant(incoming(), adminUid)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    match /backups/{backupId} {
+      allow get: if isValidId(backupId) && isAdmin();
+      allow list: if isAdmin() && existing().formatVersion >= 1;
+      allow create: if isAdmin()
+        && isValidId(backupId)
+        && isValidCloudBackup(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(backupId) && isAdmin();
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(backupId)
+          && isValidId(chunkId)
+          && isAdmin()
+          && exists(/databases/$(database)/documents/backups/$(backupId));
+        allow list: if isValidId(backupId)
+          && isAdmin()
+          && existing().backupId == backupId
+          && exists(/databases/$(database)/documents/backups/$(backupId));
+        allow create: if isAdmin()
+          && isValidId(backupId)
+          && isValidId(chunkId)
+          && isValidCloudBackupChunk(incoming(), backupId)
+          && incoming().createdAt == request.time
+          && (
+            exists(/databases/$(database)/documents/backups/$(backupId))
+            || existsAfter(/databases/$(database)/documents/backups/$(backupId))
+          );
+        allow update: if false;
+        allow delete: if isValidId(backupId) && isValidId(chunkId) && isAdmin();
+      }
     }
   }
 }

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Download, FileSpreadsheet, X } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { AdminReportResponse, BulletinTrip, TrafficBulletin } from '../types';
+import type { AdminReportResponse, TrafficBulletin } from '../types';
 
 function PdfFileIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
@@ -60,13 +60,6 @@ function formatReleaseLabel(status: TrafficBulletin['fleetReleased']): string {
   return 'Pendente';
 }
 
-function formatSeverityLabel(sev: BulletinTrip['roadConditionSeverity']): string {
-  if (sev === 'livre') return 'Livre';
-  if (sev === 'moderado') return 'Moderado';
-  if (sev === 'critico') return 'Crítico';
-  return 'Não verificado';
-}
-
 function describeActiveFilters(report: AdminReportResponse): string {
   const parts: string[] = [];
   if (report.filters.plate) parts.push(`Placa: ${report.filters.plate}`);
@@ -116,17 +109,17 @@ function buildStandaloneAdminHtml(
         .map(({ bulletin, trips, distanceKm, damageCount }) => {
           const tripsRows =
             trips.length === 0
-              ? `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:8px;">Sem deslocamentos registrados.</td></tr>`
+              ? `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:8px;">Sem deslocamentos registrados.</td></tr>`
               : trips
                   .map(
                     (t) => `
                   <tr>
                     <td>${escapeHtml(t.destination)}</td>
-                    <td style="font-family:monospace;">${escapeHtml(t.serviceOrderNumber || '—')}</td>
+                    <td>${escapeHtml(t.serviceOrderNumber || '—')}</td>
+                    <td>${escapeHtml(t.mechanic || '—')}</td>
                     <td style="font-family:monospace;">${escapeHtml(t.departureTime || '—')} (${escapeHtml(t.departureKm)} km)</td>
                     <td style="font-family:monospace;">${escapeHtml(t.arrivalTime || '—')} (${escapeHtml(t.arrivalKm)} km)</td>
                     <td>${escapeHtml(t.serviceExecuted || '—')}</td>
-                    <td>${escapeHtml(formatSeverityLabel(t.roadConditionSeverity))}</td>
                   </tr>
                 `
                   )
@@ -140,7 +133,7 @@ function buildStandaloneAdminHtml(
               </div>
               <table>
                 <thead>
-                  <tr><th>Destino</th><th>Nº O.S.</th><th>Partida</th><th>Chegada</th><th>Serviço Executado</th><th>Via</th></tr>
+                  <tr><th>Cliente</th><th>Local</th><th>Mecânico</th><th>Partida</th><th>Chegada</th><th>Serviço Executado</th></tr>
                 </thead>
                 <tbody>${tripsRows}</tbody>
               </table>
@@ -385,16 +378,16 @@ function downloadFilteredReportPdf(
           : trips.map((t) => [
               t.destination,
               t.serviceOrderNumber || '—',
+              t.mechanic || '—',
               `${t.departureTime || '—'} (${t.departureKm} km)`,
               `${t.arrivalTime || '—'} (${t.arrivalKm} km)`,
               t.serviceExecuted || '—',
-              formatSeverityLabel(t.roadConditionSeverity),
             ]);
 
       autoTable(doc, {
         startY: cursorY + 2.5,
         margin: { left: margin, right: margin },
-        head: [['Destino', 'Nº O.S.', 'Partida', 'Chegada', 'Serviço Executado', 'Via']],
+        head: [['Cliente', 'Local', 'Mecânico', 'Partida', 'Chegada', 'Serviço Executado']],
         body: tripRows,
         styles: { fontSize: 7.5, cellPadding: 1.8, textColor: [30, 41, 59] },
         headStyles: { fillColor: [241, 245, 249], textColor: [51, 65, 85], fontStyle: 'bold' },
@@ -458,28 +451,29 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 print:static print:bg-white print:p-0"
+      className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-2 sm:p-4 print:static print:bg-white print:p-0"
       role="dialog"
       aria-modal="true"
       aria-label="Pré-visualização do Relatório Consolidado de BDTs"
     >
-      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:rounded-none">
+      <div className="bdt-panel rounded-lg w-full max-w-6xl max-h-[92dvh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:rounded-none">
         {/* Toolbar */}
-        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 no-print">
+        <div className="px-4 py-3 border-b bdt-border bdt-panel-subtle border-x-0 border-t-0 flex flex-wrap items-center justify-between gap-3 no-print">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">
+            <h2 className="text-sm font-semibold">
               Pré-visualização do Relatório Filtrado
             </h2>
-            <p className="text-xs text-slate-500">{describeActiveFilters(report)}</p>
+            <p className="text-xs bdt-text-muted">{describeActiveFilters(report)}</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 mr-2 cursor-pointer select-none">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <label className="inline-flex items-center gap-2 text-xs bdt-text-secondary mr-2 cursor-pointer select-none min-h-[44px] sm:min-h-0">
               <input
                 type="checkbox"
                 checked={includeDetails}
                 onChange={(e) => setIncludeDetails(e.target.checked)}
-                className="rounded border-slate-300"
+                className="w-4 h-4 rounded"
+                style={{ accentColor: 'var(--accent)' }}
               />
               <span>Incluir deslocamentos</span>
             </label>
@@ -487,25 +481,25 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
             <button
               type="button"
               onClick={handleSaveCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
+              className="bdt-btn-secondary flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
               <span>Exportar (.csv)</span>
             </button>
 
             <button
               type="button"
               onClick={handleSaveHtml}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap"
+              className="bdt-btn-secondary flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5 shrink-0" />
               <span>Salvar (.html)</span>
             </button>
 
             <button
               type="button"
               onClick={handleSavePdf}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B3B66] text-white rounded-md hover:bg-[#082D4F] transition-colors whitespace-nowrap"
+              className="bdt-btn-primary flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap"
             >
               <PdfFileIcon className="w-4 h-4 shrink-0" />
               <span>Salvar / PDF</span>
@@ -515,7 +509,7 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
               type="button"
               onClick={onClose}
               aria-label="Fechar pré-visualização"
-              className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+              className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] inline-flex items-center justify-center bdt-text-muted hover:opacity-80 rounded"
             >
               <X className="w-5 h-5" />
             </button>
@@ -523,18 +517,18 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
         </div>
 
         {/* Report Preview Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6 print:overflow-visible print:p-0">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 print:overflow-visible print:p-0">
           {/* Institutional Header */}
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#0B3B66] pb-3">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 pb-3" style={{ borderColor: 'var(--accent)' }}>
             <div>
-              <h3 className="text-base font-bold text-[#0B3B66]">
+              <h3 className="text-base font-bold" style={{ color: 'var(--accent-soft-text)' }}>
                 RELATÓRIO CONSOLIDADO DE BOLETINS DIÁRIOS DE TRÁFEGO
               </h3>
-              <p className="text-xs text-slate-600">
+              <p className="text-xs bdt-text-secondary">
                 IATR Gestão em Frotas · Consulta Administrativa Indexada
               </p>
             </div>
-            <div className="text-right font-mono text-xs text-slate-700 tabular-nums">
+            <div className="text-left sm:text-right font-mono text-xs bdt-text-secondary tabular-nums">
               <div>Emissão: {new Date(report.generatedAt).toLocaleString('pt-BR')}</div>
               <div>Total encontrado: {report.summary.totalBulletins} BDT(s)</div>
             </div>
@@ -542,33 +536,33 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
 
           {/* Active Filters Recap */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-            <div className="border border-slate-200 p-2.5 rounded">
-              <span className="block text-slate-500">Placa</span>
-              <span className="font-mono font-semibold text-slate-900">
+            <div className="bdt-panel-subtle p-2.5 rounded">
+              <span className="block bdt-text-muted">Placa</span>
+              <span className="font-mono font-semibold">
                 {report.filters.plate || 'Todas'}
               </span>
             </div>
-            <div className="border border-slate-200 p-2.5 rounded">
-              <span className="block text-slate-500">Data Inicial</span>
-              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+            <div className="bdt-panel-subtle p-2.5 rounded">
+              <span className="block bdt-text-muted">Data Inicial</span>
+              <span className="font-mono font-semibold tabular-nums">
                 {report.filters.startDate || '—'}
               </span>
             </div>
-            <div className="border border-slate-200 p-2.5 rounded">
-              <span className="block text-slate-500">Data Final</span>
-              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+            <div className="bdt-panel-subtle p-2.5 rounded">
+              <span className="block bdt-text-muted">Data Final</span>
+              <span className="font-mono font-semibold tabular-nums">
                 {report.filters.endDate || '—'}
               </span>
             </div>
-            <div className="border border-slate-200 p-2.5 rounded">
-              <span className="block text-slate-500">Motorista</span>
-              <span className="font-semibold text-slate-900">
+            <div className="bdt-panel-subtle p-2.5 rounded">
+              <span className="block bdt-text-muted">Motorista</span>
+              <span className="font-semibold">
                 {report.filters.driverName || 'Todos'}
               </span>
             </div>
-            <div className="border border-slate-200 p-2.5 rounded">
-              <span className="block text-slate-500">Status</span>
-              <span className="font-semibold text-slate-900">
+            <div className="bdt-panel-subtle p-2.5 rounded col-span-2 sm:col-span-1">
+              <span className="block bdt-text-muted">Status</span>
+              <span className="font-semibold">
                 {report.filters.status === 'all'
                   ? 'Todos'
                   : report.filters.status === 'finalizado'
@@ -579,36 +573,36 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
           </div>
 
           {/* Summary KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div className="border border-slate-200 bg-slate-50/70 p-3 rounded">
-              <span className="block text-slate-500">Boletins no Filtro</span>
-              <span className="mt-0.5 block text-lg font-bold font-mono tabular-nums text-slate-900">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="bdt-panel-subtle p-3 rounded">
+              <span className="block bdt-text-muted">Boletins no Filtro</span>
+              <span className="mt-0.5 block text-lg font-bold font-mono tabular-nums">
                 {report.summary.totalBulletins}
               </span>
-              <span className="text-slate-600 font-mono tabular-nums">
+              <span className="bdt-text-secondary font-mono tabular-nums">
                 {report.summary.finalizedCount} finalizados · {report.summary.draftCount} rascunhos
               </span>
             </div>
-            <div className="border border-slate-200 bg-slate-50/70 p-3 rounded">
-              <span className="block text-slate-500">Deslocamentos Registrados</span>
-              <span className="mt-0.5 block text-lg font-bold font-mono tabular-nums text-slate-900">
+            <div className="bdt-panel-subtle p-3 rounded">
+              <span className="block bdt-text-muted">Deslocamentos Registrados</span>
+              <span className="mt-0.5 block text-lg font-bold font-mono tabular-nums">
                 {report.summary.totalTrips}
               </span>
-              <span className="text-slate-600">Trechos operacionais no período</span>
+              <span className="bdt-text-secondary">Trechos operacionais no período</span>
             </div>
-            <div className="border border-slate-200 bg-slate-50/70 p-3 rounded">
-              <span className="block text-slate-500">Distância Total Apurada</span>
-              <span className="mt-0.5 block text-lg font-bold font-mono tabular-nums text-slate-900">
+            <div className="bdt-panel-subtle p-3 rounded">
+              <span className="block bdt-text-muted">Distância Total Apurada</span>
+              <span className="mt-0.5 block text-lg font-bold font-mono tabular-nums">
                 {report.summary.totalDistanceKm} km
               </span>
-              <span className="text-slate-600">Soma dos trajetos registrados</span>
+              <span className="bdt-text-secondary">Soma dos trajetos registrados</span>
             </div>
-            <div className="border border-slate-200 bg-slate-50/70 p-3 rounded">
-              <span className="block text-slate-500">Avarias / Liberação da Frota</span>
-              <span className="mt-0.5 block text-lg font-bold font-mono tabular-nums text-slate-900">
+            <div className="bdt-panel-subtle p-3 rounded">
+              <span className="block bdt-text-muted">Avarias / Liberação da Frota</span>
+              <span className="mt-0.5 block text-lg font-bold font-mono tabular-nums">
                 {report.summary.totalDamages} avaria(s)
               </span>
-              <span className="text-slate-600 font-mono tabular-nums">
+              <span className="bdt-text-secondary font-mono tabular-nums">
                 {report.summary.releasedCount} lib. · {report.summary.notReleasedCount} bloq. ·{' '}
                 {report.summary.pendingReleaseCount} pend.
               </span>
@@ -617,18 +611,18 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
 
           {/* Main Consolidated Table */}
           {report.items.length === 0 ? (
-            <div className="border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
+            <div className="bdt-panel-subtle rounded-lg p-8 text-center text-sm bdt-text-secondary">
               Nenhum Boletim Diário de Tráfego encontrado para os critérios informados.
             </div>
           ) : (
-            <div className="border border-slate-300 rounded overflow-hidden">
-              <div className="bg-[#0B3B66] text-white px-3 py-2 text-xs font-semibold">
+            <div className="border bdt-border rounded overflow-hidden">
+              <div className="bdt-section-header px-3 py-2 text-xs font-semibold">
                 Relação Consolidada de Boletins
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-xs text-left">
                   <thead>
-                    <tr className="bg-slate-100 border-b border-slate-300 text-slate-700 font-semibold">
+                    <tr className="bdt-panel-subtle border-x-0 border-t-0 bdt-text-secondary font-semibold">
                       <th className="py-2 px-3">BDT Nº</th>
                       <th className="py-2 px-2.5">Data</th>
                       <th className="py-2 px-2.5">Placa / Veículo</th>
@@ -642,52 +636,52 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
                       <th className="py-2 px-3">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200">
+                  <tbody className="divide-y bdt-border">
                     {report.items.map(({ bulletin, trips, distanceKm, damageCount }) => (
-                      <tr key={bulletin.id} className="hover:bg-slate-50/70">
-                        <td className="py-2 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                      <tr key={bulletin.id}>
+                        <td className="py-2 px-3 font-mono font-semibold whitespace-nowrap">
                           {bulletin.bulletinNumber}
                         </td>
-                        <td className="py-2 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        <td className="py-2 px-2.5 font-mono tabular-nums bdt-text-secondary whitespace-nowrap">
                           {bulletin.date}
                         </td>
-                        <td className="py-2 px-2.5 text-slate-800">
+                        <td className="py-2 px-2.5 bdt-text-secondary">
                           <span className="font-mono font-semibold">
                             {bulletin.plate || '—'}
                           </span>
                           {bulletin.model ? ` · ${bulletin.model}` : ''}
                         </td>
-                        <td className="py-2 px-2.5 text-slate-800">
+                        <td className="py-2 px-2.5 bdt-text-secondary">
                           {bulletin.driverName || '—'}
                         </td>
-                        <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap">
+                        <td className="py-2 px-2.5 bdt-text-secondary whitespace-nowrap">
                           {bulletin.sector || '—'}
                         </td>
-                        <td className="py-2 px-2.5 font-mono tabular-nums text-right text-slate-800">
+                        <td className="py-2 px-2.5 font-mono tabular-nums text-right">
                           {bulletin.currentKm}
                         </td>
-                        <td className="py-2 px-2.5 font-mono tabular-nums text-center text-slate-700 whitespace-nowrap">
+                        <td className="py-2 px-2.5 font-mono tabular-nums text-center bdt-text-secondary whitespace-nowrap">
                           {bulletin.fuelInitial}%→{bulletin.fuelFinal}%
                         </td>
-                        <td className="py-2 px-2.5 font-mono tabular-nums text-right text-slate-800 whitespace-nowrap">
+                        <td className="py-2 px-2.5 font-mono tabular-nums text-right whitespace-nowrap">
                           {trips.length} ({distanceKm} km)
                         </td>
                         <td
                           className={`py-2 px-2.5 font-mono tabular-nums text-center font-semibold ${
-                            damageCount > 0 ? 'text-red-700' : 'text-slate-600'
+                            damageCount > 0 ? 'text-red-700 dark:text-red-400' : 'bdt-text-muted'
                           }`}
                         >
                           {damageCount}
                         </td>
-                        <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap">
+                        <td className="py-2 px-2.5 bdt-text-secondary whitespace-nowrap">
                           {formatReleaseLabel(bulletin.fleetReleased)}
                         </td>
                         <td className="py-2 px-3 font-medium whitespace-nowrap">
                           <span
                             className={
                               bulletin.status === 'finalizado'
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-300'
                             }
                           >
                             {bulletin.status === 'finalizado' ? 'Finalizado' : 'Rascunho'}
@@ -704,26 +698,26 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
           {/* Detailed Trips & Observations per BDT */}
           {includeDetails && report.items.length > 0 && (
             <div className="space-y-4">
-              <h4 className="text-xs font-bold text-[#0B3B66] border-b border-slate-200 pb-1.5">
+              <h4 className="text-xs font-bold border-b bdt-border pb-1.5" style={{ color: 'var(--accent-soft-text)' }}>
                 Detalhamento por Boletim (Deslocamentos e Observações)
               </h4>
 
               {report.items.map(({ bulletin, trips, distanceKm, damageCount }) => (
                 <div
                   key={bulletin.id}
-                  className="border border-slate-300 rounded overflow-hidden break-inside-avoid"
+                  className="border bdt-border rounded overflow-hidden break-inside-avoid"
                 >
-                  <div className="bg-slate-100 px-3 py-2 border-b border-slate-300 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="font-semibold text-slate-900">
+                  <div className="bdt-panel-subtle border-x-0 border-t-0 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="font-semibold">
                       <span className="font-mono">{bulletin.bulletinNumber}</span>
-                      <span className="mx-1.5 text-slate-400">·</span>
+                      <span className="mx-1.5 bdt-text-muted">·</span>
                       <span className="font-mono tabular-nums">{bulletin.date}</span>
-                      <span className="mx-1.5 text-slate-400">·</span>
+                      <span className="mx-1.5 bdt-text-muted">·</span>
                       <span className="font-mono">{bulletin.plate || 'Sem placa'}</span>
-                      <span className="mx-1.5 text-slate-400">·</span>
+                      <span className="mx-1.5 bdt-text-muted">·</span>
                       <span>{bulletin.driverName || 'Condutor não informado'}</span>
                     </div>
-                    <div className="font-mono text-slate-600 tabular-nums">
+                    <div className="font-mono bdt-text-muted tabular-nums">
                       Setor: {bulletin.sector || '—'} · {trips.length} desloc. · {distanceKm} km ·{' '}
                       {damageCount} avaria(s)
                     </div>
@@ -732,40 +726,40 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
                   <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-xs text-left">
                       <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                          <th className="py-1.5 px-3">Destino</th>
-                          <th className="py-1.5 px-2.5">Nº O.S.</th>
+                        <tr className="bdt-panel-subtle border-x-0 border-t-0 bdt-text-secondary">
+                          <th className="py-1.5 px-3">Cliente</th>
+                          <th className="py-1.5 px-2.5">Local</th>
+                          <th className="py-1.5 px-2.5">Mecânico</th>
                           <th className="py-1.5 px-2.5">Partida</th>
                           <th className="py-1.5 px-2.5">Chegada</th>
                           <th className="py-1.5 px-2.5">Serviço Executado</th>
-                          <th className="py-1.5 px-3">Via</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-200">
+                      <tbody className="divide-y bdt-border">
                         {trips.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="py-3 px-3 text-center text-slate-500">
+                            <td colSpan={6} className="py-3 px-3 text-center bdt-text-muted">
                               Nenhum deslocamento registrado neste boletim.
                             </td>
                           </tr>
                         ) : (
                           trips.map((t) => (
                             <tr key={t.id}>
-                              <td className="py-1.5 px-3 text-slate-900">{t.destination}</td>
-                              <td className="py-1.5 px-2.5 font-mono text-slate-700">
+                              <td className="py-1.5 px-3">{t.destination}</td>
+                              <td className="py-1.5 px-2.5 bdt-text-secondary">
                                 {t.serviceOrderNumber || '—'}
                               </td>
-                              <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                              <td className="py-1.5 px-2.5 bdt-text-secondary">
+                                {t.mechanic || '—'}
+                              </td>
+                              <td className="py-1.5 px-2.5 font-mono tabular-nums bdt-text-secondary whitespace-nowrap">
                                 {t.departureTime || '—'} ({t.departureKm} km)
                               </td>
-                              <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                              <td className="py-1.5 px-2.5 font-mono tabular-nums bdt-text-secondary whitespace-nowrap">
                                 {t.arrivalTime || '—'} ({t.arrivalKm} km)
                               </td>
-                              <td className="py-1.5 px-2.5 text-slate-700">
+                              <td className="py-1.5 px-2.5 bdt-text-secondary">
                                 {t.serviceExecuted || '—'}
-                              </td>
-                              <td className="py-1.5 px-3 text-slate-700 whitespace-nowrap">
-                                {formatSeverityLabel(t.roadConditionSeverity)}
                               </td>
                             </tr>
                           ))
@@ -775,8 +769,8 @@ export function AdminReportModal({ report, onClose }: AdminReportModalProps) {
                   </div>
 
                   {(bulletin.observations || bulletin.additionalObservations) && (
-                    <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 text-xs text-slate-700">
-                      <span className="font-semibold text-slate-800">Observações: </span>
+                    <div className="px-3 py-2 bdt-panel-subtle border-x-0 border-b-0 text-xs bdt-text-secondary">
+                      <span className="font-semibold">Observações: </span>
                       {[bulletin.observations, bulletin.additionalObservations]
                         .filter(Boolean)
                         .join(' | ')}

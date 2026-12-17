@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import {
   createAccessToken,
@@ -15,16 +14,20 @@ import {
   createTripForUser,
   deleteBulletinForUser,
   deleteTripForUser,
+  exportFullSystemSnapshotForAdmin,
   finalizeBulletinForUser,
   findUserByEmail,
   getBulletinWithTripsForUser,
   getUserByIdAndUid,
+  importFullSystemSnapshotForAdmin,
   listAllUserAccounts,
   listBulletinAuditLogsForUser,
   listBulletinsForUser,
   listTripsForUser,
   normalizeUserRole,
   queryAdminBulletinsReport,
+  queryDailyVehicleTripsDashboard,
+  recordBackupAuditEventForAdmin,
   registerUserAccount,
   toAccountUser,
   updateBulletinDraftForUser,
@@ -38,211 +41,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.use('/api/admin/backup/import', express.json({ limit: '25mb' }));
 app.use(express.json({ limit: '4mb' }));
-
-interface CachedTrafficEntry {
-  expiresAt: number;
-  payload: unknown;
-}
-
-const LIVE_CACHE_TTL_MS = 2 * 60 * 1000;
-const liveTrafficCache = new Map<string, CachedTrafficEntry>();
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY_MISSING');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-function formatGeminiError(error: unknown): { status: number; message: string } {
-  const raw = error instanceof Error ? error.message : String(error);
-  if (raw === 'GEMINI_API_KEY_MISSING') {
-    return {
-      status: 503,
-      message: 'Chave da API Gemini não configurada no servidor (Settings > Secrets).',
-    };
-  }
-  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
-    return {
-      status: 429,
-      message:
-        'Cota da API Gemini temporariamente excedida. Aguarde alguns instantes ou verifique seu plano/chave em Settings > Secrets. A telemetria climática em tempo real segue ativa.',
-    };
-  }
-  if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
-    return {
-      status: 403,
-      message:
-        'Chave da API Gemini inválida ou sem permissão. Verifique a configuração em Settings > Secrets.',
-    };
-  }
-  if (raw.includes('404') || raw.includes('NOT_FOUND')) {
-    return {
-      status: 502,
-      message: 'Modelo de consulta de tráfego indisponível no momento.',
-    };
-  }
-  return {
-    status: 500,
-    message: 'Falha temporária ao consultar boletins de tráfego na web.',
-  };
-}
-
-function mapWeatherCodeToPortuguese(code: number | undefined): {
-  label: string;
-  risk: 'Seco' | 'Pista Molhada' | 'Visibilidade Reduzida';
-} {
-  if (code === undefined || code === null) {
-    return { label: 'Tempo estável', risk: 'Seco' };
-  }
-  if (code === 0) return { label: 'Céu limpo', risk: 'Seco' };
-  if (code <= 3) return { label: 'Parcialmente nublado', risk: 'Seco' };
-  if (code === 45 || code === 48) return { label: 'Neblina / Nevoeiro', risk: 'Visibilidade Reduzida' };
-  if (code >= 51 && code <= 67) return { label: 'Chuva / Garoa', risk: 'Pista Molhada' };
-  if (code >= 80 && code <= 82) return { label: 'Pancadas de chuva', risk: 'Pista Molhada' };
-  if (code >= 95) return { label: 'Tempestade', risk: 'Pista Molhada' };
-  return { label: 'Nublado', risk: 'Seco' };
-}
-
-interface CorridorInput {
-  id: string;
-  name: string;
-  highwayCode: string;
-  region: string;
-  segment: string;
-  lat: number;
-  lon: number;
-}
-
-async function fetchBatchWeather(corridors: CorridorInput[]) {
-  if (!corridors.length) return [];
-  const lats = corridors.map((c) => c.lat).join(',');
-  const lons = corridors.map((c) => c.lon).join(',');
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&current=temperature_2m,precipitation,weather_code,wind_speed_10m,visibility&timezone=America%2FSao_Paulo`;
-
-  try {
-    const resp = await fetch(url, { signal: AbortSignal.timeout(7000) });
-    if (!resp.ok) {
-      return corridors.map(() => ({
-        temperatureC: null,
-        precipitationMm: null,
-        windKmh: null,
-        visibilityM: null,
-        weatherLabel: 'Telemetria indisponível',
-        pavementRisk: 'Seco' as const,
-      }));
-    }
-    const raw = await resp.json();
-    const list = Array.isArray(raw) ? raw : [raw];
-    return corridors.map((_, idx) => {
-      const current = list[idx]?.current;
-      const mapped = mapWeatherCodeToPortuguese(current?.weather_code);
-      const precipitation = typeof current?.precipitation === 'number' ? current.precipitation : null;
-      const visibility = typeof current?.visibility === 'number' ? current.visibility : null;
-      let risk = mapped.risk;
-      if (precipitation !== null && precipitation > 0.2) risk = 'Pista Molhada';
-      else if (visibility !== null && visibility < 3000) risk = 'Visibilidade Reduzida';
-
-      return {
-        temperatureC: typeof current?.temperature_2m === 'number' ? Math.round(current.temperature_2m) : null,
-        precipitationMm: precipitation,
-        windKmh: typeof current?.wind_speed_10m === 'number' ? Math.round(current.wind_speed_10m) : null,
-        visibilityM: visibility,
-        weatherLabel: mapped.label,
-        pavementRisk: risk,
-      };
-    });
-  } catch {
-    return corridors.map(() => ({
-      temperatureC: null,
-      precipitationMm: null,
-      windKmh: null,
-      visibilityM: null,
-      weatherLabel: 'Sem resposta meteorológica',
-      pavementRisk: 'Seco' as const,
-    }));
-  }
-}
-
-async function fetchSingleLocationWeather(query: string) {
-  try {
-    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=1&language=pt&format=json`;
-    const geoResp = await fetch(geoUrl, { signal: AbortSignal.timeout(5000) });
-    if (!geoResp.ok) return null;
-    const geoData = await geoResp.json();
-    const place = geoData?.results?.[0];
-    if (!place) return null;
-
-    const weatherResp = await fetch(
-      `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,precipitation,weather_code,wind_speed_10m,visibility&timezone=America%2FSao_Paulo`,
-      { signal: AbortSignal.timeout(5000) }
-    );
-    if (!weatherResp.ok) return null;
-    const weatherJson = await weatherResp.json();
-    const current = weatherJson?.current;
-    if (!current) return null;
-
-    const mapped = mapWeatherCodeToPortuguese(current.weather_code);
-    return {
-      temperatureC: typeof current.temperature_2m === 'number' ? Math.round(current.temperature_2m) : null,
-      precipitationMm: typeof current.precipitation === 'number' ? current.precipitation : null,
-      windKmh: typeof current.wind_speed_10m === 'number' ? Math.round(current.wind_speed_10m) : null,
-      visibilityM: typeof current.visibility === 'number' ? current.visibility : null,
-      weatherLabel: mapped.label,
-      pavementRisk: mapped.risk,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function extractJsonBlock(text: string): unknown {
-  const trimmed = text.trim();
-  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fencedMatch ? fencedMatch[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate);
-  } catch {
-    const startObj = candidate.indexOf('{');
-    const endObj = candidate.lastIndexOf('}');
-    if (startObj !== -1 && endObj > startObj) {
-      try {
-        return JSON.parse(candidate.slice(startObj, endObj + 1));
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
-}
-
-function extractGroundingSources(response: any) {
-  const chunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
-  if (!Array.isArray(chunks)) return [];
-  const seen = new Set<string>();
-  const sources: { title: string; uri: string }[] = [];
-  for (const chunk of chunks) {
-    const uri = chunk?.web?.uri;
-    const title = chunk?.web?.title;
-    if (typeof uri === 'string' && uri.startsWith('http') && !seen.has(uri)) {
-      seen.add(uri);
-      sources.push({
-        title: typeof title === 'string' && title.trim() ? title.trim() : uri,
-        uri,
-      });
-    }
-  }
-  return sources.slice(0, 8);
-}
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: new Date().toISOString() });
@@ -382,8 +182,9 @@ function buildBulletinPayload(body: Record<string, any>): SanitizedBulletinPaylo
 function buildTripPayload(body: Record<string, any>, fallbackOrder = 0): SanitizedTripPayload {
   return {
     orderIndex: sanitizeNumber(body.orderIndex, fallbackOrder),
-    destination: sanitizeText(body.destination, 300),
-    serviceOrderNumber: sanitizeText(body.serviceOrderNumber, 80),
+    destination: sanitizeText(body.client ?? body.destination, 300),
+    serviceOrderNumber: sanitizeText(body.location ?? body.serviceOrderNumber, 120),
+    mechanic: sanitizeText(body.mechanic, 150),
     departureTime: sanitizeText(body.departureTime, 20),
     departureKm: sanitizeNumber(body.departureKm, 0),
     arrivalTime: sanitizeText(body.arrivalTime, 20),
@@ -649,6 +450,103 @@ app.get('/api/admin/bulletins/report', requireAuth, async (req: AuthRequest, res
   }
 });
 
+app.get('/api/admin/backup/export', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const actor = await requireAdminUser(req);
+    const skipAudit = req.query.audit === 'false';
+    const purpose =
+      req.query.purpose === 'cloud'
+        ? 'Snapshot gerado para backup em nuvem Firebase.'
+        : req.query.purpose === 'safety'
+        ? 'Snapshot automático de segurança antes de restauração.'
+        : undefined;
+    const snapshot = await exportFullSystemSnapshotForAdmin(actor, {
+      recordAudit: !skipAudit,
+      auditDetails: purpose,
+    });
+    res.json({
+      exportedAt: new Date().toISOString(),
+      exportedBy: {
+        uid: actor.uid,
+        name: actor.name || actor.email,
+        email: actor.email,
+        role: normalizeUserRole(actor.role),
+      },
+      snapshot,
+    });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao exportar backup completo do sistema.');
+  }
+});
+
+app.post('/api/admin/backup/import', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const actor = await requireAdminUser(req);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const mode = body.mode === 'replace' ? 'replace' : body.mode === 'merge' ? 'merge' : null;
+    if (!mode) {
+      res.status(400).json({ error: 'Modo de importação inválido. Use Substituir ou Mesclar.' });
+      return;
+    }
+
+    const source = body.source === 'cloud' ? 'cloud' : 'file';
+    const data = body.data && typeof body.data === 'object' ? body.data : null;
+    if (
+      !data ||
+      !Array.isArray(data.users) ||
+      !Array.isArray(data.bulletins) ||
+      !Array.isArray(data.trips) ||
+      !Array.isArray(data.auditLogs)
+    ) {
+      res.status(400).json({
+        error: 'Estrutura de dados do backup inválida: coleções obrigatórias ausentes.',
+      });
+      return;
+    }
+
+    const result = await importFullSystemSnapshotForAdmin(actor, {
+      mode,
+      source,
+      users: data.users,
+      bulletins: data.bulletins,
+      trips: data.trips,
+      auditLogs: data.auditLogs,
+      settingsApplied: Boolean(body.settingsApplied),
+    });
+
+    res.json(result);
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao importar dados de backup.');
+  }
+});
+
+app.post('/api/admin/backup/audit', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const actor = await requireAdminUser(req);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const allowedActions = new Set([
+      'export_backup',
+      'import_backup',
+      'restore_backup',
+      'create_cloud_backup',
+      'create_auto_cloud_backup',
+      'download_cloud_backup',
+      'delete_cloud_backup',
+    ]);
+    const action = typeof body.action === 'string' ? body.action.trim() : '';
+    if (!allowedActions.has(action)) {
+      res.status(400).json({ error: 'Ação de auditoria de backup inválida.' });
+      return;
+    }
+    const details = sanitizeText(body.details, 500) || `Operação de backup: ${action}`;
+    const entityId = sanitizeText(body.entityId, 120);
+    await recordBackupAuditEventForAdmin(actor, action as any, details, entityId || undefined);
+    res.json({ ok: true });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao registrar auditoria de backup.');
+  }
+});
+
 app.get('/api/bulletins/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
     const id = sanitizeText(req.params.id, 120);
@@ -743,7 +641,7 @@ app.post('/api/bulletins/:id/trips', requireAuth, async (req: AuthRequest, res) 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const tripPayload = buildTripPayload(body, 0);
     if (!tripPayload.destination) {
-      res.status(400).json({ error: 'Informe o destino do deslocamento.' });
+      res.status(400).json({ error: 'Informe o cliente do deslocamento.' });
       return;
     }
     const created = await createTripForUser(dbUser, bulletinId, tripPayload);
@@ -761,7 +659,7 @@ app.put('/api/bulletins/:id/trips/:tripId', requireAuth, async (req: AuthRequest
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const tripPayload = buildTripPayload(body, 0);
     if (!tripPayload.destination) {
-      res.status(400).json({ error: 'Informe o destino do deslocamento.' });
+      res.status(400).json({ error: 'Informe o cliente do deslocamento.' });
       return;
     }
     const updated = await updateTripForUser(dbUser, bulletinId, tripId, tripPayload);
@@ -783,223 +681,19 @@ app.delete('/api/bulletins/:id/trips/:tripId', requireAuth, async (req: AuthRequ
   }
 });
 
-app.post('/api/traffic/weather', async (req, res) => {
-  const corridors: CorridorInput[] = Array.isArray(req.body?.corridors)
-    ? req.body.corridors.slice(0, 8)
-    : [];
-
-  if (corridors.length === 0) {
-    res.status(400).json({ error: 'Informe ao menos um corredor viário.' });
-    return;
-  }
-
-  const weatherList = await fetchBatchWeather(corridors);
-  res.json({
-    updatedAt: new Date().toISOString(),
-    weatherList,
-  });
-});
-
-app.post('/api/traffic/live', async (req, res) => {
-  const corridors: CorridorInput[] = Array.isArray(req.body?.corridors) ? req.body.corridors.slice(0, 8) : [];
-  const regionLabel = typeof req.body?.regionLabel === 'string' ? req.body.regionLabel : 'Brasil';
-  const forceRefresh = Boolean(req.body?.force);
-
-  if (corridors.length === 0) {
-    res.status(400).json({ error: 'Informe ao menos um corredor viário para consultar.' });
-    return;
-  }
-
-  const cacheKey = `${regionLabel}:${corridors.map((c) => c.id).join(',')}`;
-  if (!forceRefresh) {
-    const cached = liveTrafficCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      res.json(cached.payload);
+app.get('/api/dashboard/daily-trips', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await getUserByIdAndUid(req.user!.userId, req.user!.uid);
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const dateIso = rawDate || new Date().toISOString().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) {
+      res.status(400).json({ error: 'Data inválida. Use o formato AAAA-MM-DD.' });
       return;
     }
-  }
-
-  const weatherList = await fetchBatchWeather(corridors);
-
-  try {
-    const ai = getGeminiClient();
-    const nowStr = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-    const corridorPromptList = corridors
-      .map((c, idx) => `${idx + 1}. id="${c.id}" | ${c.name} (${c.highwayCode}) — ${c.region} [${c.segment}]`)
-      .join('\n');
-
-    const prompt = `Você é um analista do Centro de Controle Operacional de Tráfego e Frotas.
-Data/hora atual em Brasília: ${nowStr}.
-Região monitorada: ${regionLabel}.
-
-Pesquise na web notícias recentes, boletins da CET, COR-Rio, EcoPonte, CCR NovaDutra, Arteris, PRF, Concessionárias e alertas de trânsito de HOJE ou das últimas horas sobre as vias abaixo:
-${corridorPromptList}
-
-Retorne EXCLUSIVAMENTE um JSON válido (sem comentários nem texto fora do JSON) no formato exato:
-{
-  "advisory": "Resumo operacional geral da malha viária nesta região neste momento (1 a 2 frases objetivas em português).",
-  "corridors": [
-    {
-      "corridorId": "id exato da lista acima",
-      "severity": "livre" | "moderado" | "critico",
-      "statusLabel": "Trânsito Livre" | "Trânsito Lento" | "Congestionado" | "Interdição Parcial" | "Atenção na Via",
-      "estimatedDelay": "ex: +0 min" ou "+18 min",
-      "averageSpeed": "ex: 72 km/h" ou "24 km/h",
-      "summary": "Descrição objetiva da condição atual da via com base na busca em tempo real (máx 180 caracteres).",
-      "incidents": ["lista curta de ocorrências reais encontradas na via hoje, obras, bloqueios ou fluxo normal"]
-    }
-  ]
-}`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-      },
-    });
-
-    const parsed = extractJsonBlock(response.text ?? '') as {
-      advisory?: string;
-      corridors?: Array<{
-        corridorId?: string;
-        severity?: string;
-        statusLabel?: string;
-        estimatedDelay?: string;
-        averageSpeed?: string;
-        summary?: string;
-        incidents?: string[];
-      }>;
-    } | null;
-
-    const sources = extractGroundingSources(response);
-
-    if (!parsed || !Array.isArray(parsed.corridors)) {
-      res.status(502).json({
-        error: 'Não foi possível estruturar o boletim de tráfego em tempo real retornado pela consulta.',
-        weatherList,
-      });
-      return;
-    }
-
-    const byId = new Map(parsed.corridors.map((item) => [item.corridorId, item]));
-    const merged = corridors.map((c, idx) => {
-      const found = byId.get(c.id) ?? parsed.corridors?.[idx];
-      const rawSeverity = found?.severity;
-      const severity =
-        rawSeverity === 'livre' || rawSeverity === 'moderado' || rawSeverity === 'critico'
-          ? rawSeverity
-          : 'desconhecido';
-      return {
-        corridorId: c.id,
-        corridorName: c.name,
-        highwayCode: c.highwayCode,
-        region: c.region,
-        segment: c.segment,
-        severity,
-        statusLabel: found?.statusLabel || 'Sem confirmação recente',
-        estimatedDelay: found?.estimatedDelay || '—',
-        averageSpeed: found?.averageSpeed || '—',
-        summary: found?.summary || 'Sem ocorrências registradas na busca recente.',
-        incidents: Array.isArray(found?.incidents) ? found.incidents.slice(0, 4) : [],
-        weather: weatherList[idx],
-        updatedAt: new Date().toISOString(),
-      };
-    });
-
-    const payload = {
-      regionLabel,
-      generatedAt: new Date().toISOString(),
-      corridors: merged,
-      sources,
-      advisory: parsed.advisory || 'Boletim atualizado com dados de busca em tempo real e telemetria climática.',
-    };
-
-    liveTrafficCache.set(cacheKey, {
-      expiresAt: Date.now() + LIVE_CACHE_TTL_MS,
-      payload,
-    });
-
-    res.json(payload);
-  } catch (error: unknown) {
-    const formatted = formatGeminiError(error);
-    res.status(formatted.status).json({
-      error: formatted.message,
-      weatherList,
-    });
-  }
-});
-
-app.post('/api/traffic/route-check', async (req, res) => {
-  const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
-  const origin = typeof req.body?.origin === 'string' ? req.body.origin.trim() : '';
-
-  if (!query || query.length < 2) {
-    res.status(400).json({ error: 'Informe uma via, rodovia ou endereço de destino válido.' });
-    return;
-  }
-
-  const weather = await fetchSingleLocationWeather(query);
-
-  try {
-    const ai = getGeminiClient();
-    const nowStr = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
-    const routeText = origin ? `de "${origin}" até "${query}"` : `para a via/destino "${query}"`;
-
-    const prompt = `Você é um analista de tráfego rodoviário e urbano para gestão de frotas.
-Data/hora atual em Brasília: ${nowStr}.
-
-Consulte informações recentes e alertas de trânsito de hoje sobre as condições das vias ${routeText}.
-Retorne EXCLUSIVAMENTE um JSON válido no formato:
-{
-  "severity": "livre" | "moderado" | "critico",
-  "statusLabel": "Trânsito Livre" | "Fluxo Moderado" | "Trânsito Intenso" | "Ocorrência / Bloqueio",
-  "summary": "Resumo claro da situação atual da via/trajeto em português (máx 260 caracteres).",
-  "incidents": ["ocorrências, obras, pontos de retenção ou trechos livres encontrados"],
-  "recommendation": "Recomendação operacional prática para o motorista da frota (máx 180 caracteres)."
-}`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-      },
-    });
-
-    const parsed = extractJsonBlock(response.text ?? '') as {
-      severity?: string;
-      statusLabel?: string;
-      summary?: string;
-      incidents?: string[];
-      recommendation?: string;
-    } | null;
-
-    const sources = extractGroundingSources(response);
-    const rawSeverity = parsed?.severity;
-    const severity =
-      rawSeverity === 'livre' || rawSeverity === 'moderado' || rawSeverity === 'critico'
-        ? rawSeverity
-        : 'moderado';
-
-    res.json({
-      query,
-      severity,
-      statusLabel: parsed?.statusLabel || 'Condição Verificada',
-      summary: parsed?.summary || (response.text ?? '').slice(0, 260),
-      incidents: Array.isArray(parsed?.incidents) ? parsed.incidents.slice(0, 5) : [],
-      recommendation:
-        parsed?.recommendation || 'Manter atenção redobrada à sinalização e respeitar a distância de segurança.',
-      weather,
-      sources,
-      checkedAt: new Date().toISOString(),
-    });
-  } catch (error: unknown) {
-    const formatted = formatGeminiError(error);
-    res.status(formatted.status).json({
-      error: formatted.message,
-      weather,
-    });
+    const dashboard = await queryDailyVehicleTripsDashboard(dbUser, dateIso);
+    res.json(dashboard);
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao carregar o painel diário de deslocamentos.');
   }
 });
 

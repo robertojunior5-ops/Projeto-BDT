@@ -5,6 +5,17 @@ import type {
   AdminReportFilters,
   AdminReportResponse,
   AuditLogEntry,
+  BackupAuditAction,
+  BackupBulletinRecord,
+  BackupImportMode,
+  BackupImportResult,
+  BackupUserRecord,
+  BackupVehicleRecord,
+  BulletinTrip,
+  DailyVehicleBulletinSummary,
+  DailyVehicleDashboardResponse,
+  DailyVehicleGroup,
+  DailyVehicleTripEntry,
   UserRole,
   VehiclePerimeterPhotos,
 } from '../types.ts';
@@ -151,6 +162,7 @@ export function rowToTrip(row: TripRow, ownerUid = '') {
     orderIndex: Number(row.orderIndex) || 1,
     destination: row.destination,
     serviceOrderNumber: row.serviceOrderNumber,
+    mechanic: row.mechanic || '',
     departureTime: row.departureTime,
     departureKm: Number(row.departureKm) || 0,
     arrivalTime: row.arrivalTime,
@@ -202,6 +214,7 @@ export interface SanitizedTripPayload {
   orderIndex: number;
   destination: string;
   serviceOrderNumber: string;
+  mechanic: string;
   departureTime: string;
   departureKm: number;
   arrivalTime: string;
@@ -219,7 +232,7 @@ function generateId(prefix: string): string {
 async function writeAuditLog(
   tx: Pick<typeof db, 'insert'>,
   input: {
-    entityType: 'bulletin' | 'trip' | 'user';
+    entityType: 'bulletin' | 'trip' | 'user' | 'backup';
     entityId: string;
     bulletinId?: string;
     action: string;
@@ -497,6 +510,7 @@ export async function createBulletinWithTrips(
             orderIndex: t.orderIndex || idx + 1,
             destination: t.destination,
             serviceOrderNumber: t.serviceOrderNumber,
+            mechanic: t.mechanic,
             departureTime: t.departureTime,
             departureKm: t.departureKm,
             arrivalTime: t.arrivalTime,
@@ -851,6 +865,7 @@ export async function createTripForUser(
           orderIndex: nextOrder,
           destination: payload.destination,
           serviceOrderNumber: payload.serviceOrderNumber,
+          mechanic: payload.mechanic,
           departureTime: payload.departureTime,
           departureKm: payload.departureKm,
           arrivalTime: payload.arrivalTime,
@@ -926,6 +941,7 @@ export async function updateTripForUser(
           orderIndex: payload.orderIndex ?? existing.orderIndex,
           destination: payload.destination ?? existing.destination,
           serviceOrderNumber: payload.serviceOrderNumber ?? existing.serviceOrderNumber,
+          mechanic: payload.mechanic ?? existing.mechanic,
           departureTime: payload.departureTime ?? existing.departureTime,
           departureKm: payload.departureKm ?? existing.departureKm,
           arrivalTime: payload.arrivalTime ?? existing.arrivalTime,
@@ -1168,6 +1184,874 @@ export async function queryAdminBulletinsReport(
   } catch (error) {
     console.error('Database admin report query failed:', error);
     throw new Error('Erro ao gerar relatório filtrado de boletins no banco de dados.', {
+      cause: error,
+    });
+  }
+}
+
+function compareTimeStrings(a: string, b: string): number {
+  const ta = a.trim();
+  const tb = b.trim();
+  if (!ta && !tb) return 0;
+  if (!ta) return 1;
+  if (!tb) return -1;
+  return ta.localeCompare(tb);
+}
+
+export async function queryDailyVehicleTripsDashboard(
+  user: UserRow,
+  dateIso: string
+): Promise<DailyVehicleDashboardResponse> {
+  try {
+    const canSeeFleet = isFleetSupervisor(user);
+    const whereClause = canSeeFleet
+      ? eq(bulletins.date, dateIso)
+      : and(eq(bulletins.date, dateIso), eq(bulletins.userId, user.id));
+
+    const matchedBulletins = await db
+      .select()
+      .from(bulletins)
+      .where(whereClause)
+      .orderBy(asc(bulletins.plate), desc(bulletins.updatedAt));
+
+    const bulletinIds = matchedBulletins.map((b) => b.id);
+    const tripsMap = new Map<string, ReturnType<typeof rowToTrip>[]>();
+
+    if (bulletinIds.length > 0) {
+      const tripRows = await db
+        .select()
+        .from(trips)
+        .where(inArray(trips.bulletinId, bulletinIds))
+        .orderBy(asc(trips.orderIndex), asc(trips.createdAt));
+
+      for (const row of tripRows) {
+        const mapped = rowToTrip(row);
+        const list = tripsMap.get(row.bulletinId);
+        if (list) {
+          list.push(mapped);
+        } else {
+          tripsMap.set(row.bulletinId, [mapped]);
+        }
+      }
+    }
+
+    const vehicleMap = new Map<
+      string,
+      {
+        group: DailyVehicleGroup;
+        driverSet: Set<string>;
+        sectorSet: Set<string>;
+      }
+    >();
+    const globalDriverSet = new Set<string>();
+    let totalTrips = 0;
+    let totalDistanceKm = 0;
+    let finalizedCount = 0;
+    let draftCount = 0;
+
+    for (const row of matchedBulletins) {
+      const bulletin = rowToBulletin(row);
+      const itemTrips = tripsMap.get(row.id) ?? [];
+
+      const bDistanceKm = itemTrips.reduce((sum, t) => {
+        if (t.arrivalKm > t.departureKm && t.departureKm >= 0) {
+          return sum + (t.arrivalKm - t.departureKm);
+        }
+        return sum;
+      }, 0);
+
+      const bDamageCount =
+        Object.values(bulletin.checklist).filter((v) => v === 'A').length +
+        Object.values(bulletin.tires).filter((v) => v === 'A').length;
+
+      totalTrips += itemTrips.length;
+      totalDistanceKm += bDistanceKm;
+      if (bulletin.status === 'finalizado') finalizedCount += 1;
+      else draftCount += 1;
+
+      const driverLabel = (bulletin.driverName || '').trim();
+      if (driverLabel) {
+        globalDriverSet.add(driverLabel);
+      }
+
+      const cleanPlate = (bulletin.plate || '').trim().toUpperCase();
+      const vehicleKey = cleanPlate ? `PLATE:${cleanPlate}` : `DRAFT:${bulletin.id}`;
+
+      let entry = vehicleMap.get(vehicleKey);
+      if (!entry) {
+        entry = {
+          group: {
+            vehicleKey,
+            plate: cleanPlate || 'Sem placa',
+            model: (bulletin.model || '').trim(),
+            color: (bulletin.color || '').trim(),
+            year: (bulletin.year || '').trim(),
+            currentKm: bulletin.currentKm,
+            fuelInitial: bulletin.fuelInitial,
+            fuelFinal: bulletin.fuelFinal,
+            totalRefueledLiters: bulletin.refueled ? bulletin.refueledLiters : 0,
+            drivers: [],
+            sectors: [],
+            bulletinCount: 0,
+            finalizedCount: 0,
+            draftCount: 0,
+            tripCount: 0,
+            totalDistanceKm: 0,
+            damageCount: 0,
+            firstDepartureTime: '',
+            lastArrivalTime: '',
+            bulletins: [],
+            trips: [],
+          },
+          driverSet: new Set<string>(),
+          sectorSet: new Set<string>(),
+        };
+        vehicleMap.set(vehicleKey, entry);
+      } else {
+        if (!entry.group.model && bulletin.model) entry.group.model = bulletin.model.trim();
+        if (!entry.group.color && bulletin.color) entry.group.color = bulletin.color.trim();
+        if (!entry.group.year && bulletin.year) entry.group.year = bulletin.year.trim();
+        entry.group.currentKm = Math.max(entry.group.currentKm, bulletin.currentKm);
+        entry.group.fuelFinal = bulletin.fuelFinal;
+        if (bulletin.refueled) {
+          entry.group.totalRefueledLiters += bulletin.refueledLiters;
+        }
+      }
+
+      if (driverLabel) entry.driverSet.add(driverLabel);
+      const sectorLabel = (bulletin.sector || '').trim();
+      if (sectorLabel) entry.sectorSet.add(sectorLabel);
+
+      entry.group.bulletinCount += 1;
+      if (bulletin.status === 'finalizado') entry.group.finalizedCount += 1;
+      else entry.group.draftCount += 1;
+
+      entry.group.tripCount += itemTrips.length;
+      entry.group.totalDistanceKm += bDistanceKm;
+      entry.group.damageCount += bDamageCount;
+
+      const bSummary: DailyVehicleBulletinSummary = {
+        id: bulletin.id,
+        bulletinNumber: bulletin.bulletinNumber,
+        date: bulletin.date,
+        status: bulletin.status,
+        driverName: bulletin.driverName,
+        sector: bulletin.sector,
+        currentKm: bulletin.currentKm,
+        fuelInitial: bulletin.fuelInitial,
+        fuelFinal: bulletin.fuelFinal,
+        refueled: bulletin.refueled,
+        refueledLiters: bulletin.refueledLiters,
+        fleetReleased: bulletin.fleetReleased,
+        residenceAddress: bulletin.residenceAddress,
+        residenceDepartureTime: bulletin.residenceDepartureTime,
+        residenceDepartureKm: bulletin.residenceDepartureKm,
+        companyArrivalTime: bulletin.companyArrivalTime,
+        companyArrivalKm: bulletin.companyArrivalKm,
+        tripCount: itemTrips.length,
+        distanceKm: bDistanceKm,
+        damageCount: bDamageCount,
+      };
+      entry.group.bulletins.push(bSummary);
+
+      for (const trip of itemTrips) {
+        const tripDist =
+          trip.arrivalKm > trip.departureKm && trip.departureKm >= 0
+            ? trip.arrivalKm - trip.departureKm
+            : 0;
+        const enrichedTrip: DailyVehicleTripEntry = {
+          ...trip,
+          bulletinNumber: bulletin.bulletinNumber,
+          bulletinStatus: bulletin.status,
+          driverName: bulletin.driverName,
+          sector: bulletin.sector,
+          plate: cleanPlate || 'Sem placa',
+          model: bulletin.model,
+          distanceKm: tripDist,
+        };
+        entry.group.trips.push(enrichedTrip);
+      }
+    }
+
+    const vehicles: DailyVehicleGroup[] = Array.from(vehicleMap.values())
+      .map(({ group, driverSet, sectorSet }) => {
+        const sortedTrips = [...group.trips].sort((a, b) => {
+          const timeCmp = compareTimeStrings(a.departureTime, b.departureTime);
+          if (timeCmp !== 0) return timeCmp;
+          return a.orderIndex - b.orderIndex;
+        });
+
+        const depTimes = sortedTrips
+          .map((t) => t.departureTime.trim())
+          .filter(Boolean)
+          .sort();
+        const arrTimes = sortedTrips
+          .map((t) => (t.arrivalTime || t.nextDepartureTime || '').trim())
+          .filter(Boolean)
+          .sort();
+
+        return {
+          ...group,
+          drivers: Array.from(driverSet),
+          sectors: Array.from(sectorSet),
+          firstDepartureTime: depTimes[0] || '',
+          lastArrivalTime: arrTimes[arrTimes.length - 1] || '',
+          trips: sortedTrips,
+        };
+      })
+      .sort((a, b) => {
+        if (b.tripCount !== a.tripCount) return b.tripCount - a.tripCount;
+        return a.plate.localeCompare(b.plate);
+      });
+
+    return {
+      date: dateIso,
+      scope: canSeeFleet ? 'all' : 'own',
+      generatedAt: new Date().toISOString(),
+      summary: {
+        activeVehiclesCount: vehicles.length,
+        totalBulletins: matchedBulletins.length,
+        totalTrips,
+        totalDistanceKm,
+        activeDriversCount: globalDriverSet.size,
+        finalizedCount,
+        draftCount,
+      },
+      vehicles,
+    };
+  } catch (error) {
+    console.error('Database daily vehicle dashboard query failed:', error);
+    throw new Error('Erro ao consultar o painel diário de deslocamentos por veículo.', {
+      cause: error,
+    });
+  }
+}
+
+function assertAdminRole(user: UserRow): void {
+  if (normalizeUserRole(user.role) !== 'admin') {
+    throw new DomainError(403, 'Acesso restrito a administradores.');
+  }
+}
+
+function parseIsoTimestampMs(primary: unknown, secondary?: unknown): number {
+  for (const candidate of [primary, secondary]) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      const parsed = Date.parse(candidate);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return 0;
+}
+
+function buildVehiclesCatalog(bulletinsList: BackupBulletinRecord[]): BackupVehicleRecord[] {
+  const byPlate = new Map<string, BackupVehicleRecord>();
+
+  for (const b of bulletinsList) {
+    const plate = (b.plate || '').trim().toUpperCase();
+    if (!plate) continue;
+    const existing = byPlate.get(plate);
+    const bDate = b.date || '';
+    const km = Number(b.currentKm) || 0;
+
+    if (!existing) {
+      byPlate.set(plate, {
+        id: `veh_${plate.replace(/[^A-Z0-9]/g, '') || 'SEMPLACA'}`,
+        plate,
+        model: b.model || '',
+        color: b.color || '',
+        year: b.year || '',
+        lastKm: km,
+        lastDate: bDate,
+        bulletinCount: 1,
+      });
+    } else {
+      existing.bulletinCount += 1;
+      if (bDate >= existing.lastDate) {
+        existing.lastDate = bDate;
+        existing.lastKm = Math.max(existing.lastKm, km);
+        if (b.model) existing.model = b.model;
+        if (b.color) existing.color = b.color;
+        if (b.year) existing.year = b.year;
+      }
+    }
+  }
+
+  return Array.from(byPlate.values()).sort((a, b) => a.plate.localeCompare(b.plate));
+}
+
+export async function exportFullSystemSnapshotForAdmin(
+  actor: UserRow,
+  options?: { recordAudit?: boolean; auditDetails?: string }
+): Promise<{
+  users: BackupUserRecord[];
+  bulletins: BackupBulletinRecord[];
+  trips: BulletinTrip[];
+  vehicles: BackupVehicleRecord[];
+  auditLogs: AuditLogEntry[];
+}> {
+  assertAdminRole(actor);
+
+  try {
+    const [userRows, bulletinRows, tripRows, auditRows] = await Promise.all([
+      db.select().from(users).orderBy(asc(users.id)),
+      db.select().from(bulletins).orderBy(desc(bulletins.date), desc(bulletins.updatedAt)),
+      db.select().from(trips).orderBy(asc(trips.bulletinId), asc(trips.orderIndex)),
+      db.select().from(auditLogs).orderBy(asc(auditLogs.id)),
+    ]);
+
+    const uidByUserId = new Map<number, string>();
+    const exportedUsers: BackupUserRecord[] = userRows.map((u) => {
+      uidByUserId.set(u.id, u.uid);
+      return {
+        id: u.id,
+        uid: u.uid,
+        name: u.name,
+        email: u.email,
+        passwordHash: u.passwordHash,
+        role: normalizeUserRole(u.role),
+        active: Boolean(u.active),
+        createdAt: u.createdAt ? u.createdAt.toISOString() : new Date().toISOString(),
+      };
+    });
+
+    const ownerUidByBulletinId = new Map<string, string>();
+    const exportedBulletins: BackupBulletinRecord[] = bulletinRows.map((row) => {
+      const ownerUid = uidByUserId.get(row.userId) || String(row.userId);
+      ownerUidByBulletinId.set(row.id, ownerUid);
+      return {
+        ...rowToBulletin(row, ownerUid),
+        userId: row.userId,
+        ownerUid,
+      };
+    });
+
+    const exportedTrips: BulletinTrip[] = tripRows.map((row) =>
+      rowToTrip(row, ownerUidByBulletinId.get(row.bulletinId) || 'postgres')
+    );
+
+    const exportedAuditLogs = auditRows.map(rowToAuditLog);
+    const vehicles = buildVehiclesCatalog(exportedBulletins);
+
+    if (options?.recordAudit !== false) {
+      await writeAuditLog(db, {
+        entityType: 'backup',
+        entityId: `backup_${Date.now()}`,
+        bulletinId: '',
+        action: 'export_backup',
+        actor,
+        details:
+          options?.auditDetails ||
+          `Exportação completa de backup (${exportedBulletins.length} BDTs, ${exportedTrips.length} deslocamentos, ${exportedUsers.length} contas).`,
+      });
+    }
+
+    return {
+      users: exportedUsers,
+      bulletins: exportedBulletins,
+      trips: exportedTrips,
+      vehicles,
+      auditLogs: exportedAuditLogs,
+    };
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    console.error('Database export backup snapshot failed:', error);
+    throw new Error('Erro ao exportar dados completos do sistema para backup.', {
+      cause: error,
+    });
+  }
+}
+
+export async function recordBackupAuditEventForAdmin(
+  actor: UserRow,
+  action: BackupAuditAction,
+  details: string,
+  entityId?: string
+): Promise<void> {
+  assertAdminRole(actor);
+  try {
+    await writeAuditLog(db, {
+      entityType: 'backup',
+      entityId: entityId || `backup_${Date.now()}`,
+      bulletinId: '',
+      action,
+      actor,
+      details: details.slice(0, 500),
+    });
+  } catch (error) {
+    console.error('Database backup audit log failed:', error);
+    throw new Error('Erro ao registrar auditoria da operação de backup.', {
+      cause: error,
+    });
+  }
+}
+
+export async function importFullSystemSnapshotForAdmin(
+  actor: UserRow,
+  input: {
+    mode: BackupImportMode;
+    source: 'file' | 'cloud';
+    users: BackupUserRecord[];
+    bulletins: BackupBulletinRecord[];
+    trips: BulletinTrip[];
+    auditLogs: AuditLogEntry[];
+    settingsApplied?: boolean;
+  }
+): Promise<BackupImportResult> {
+  assertAdminRole(actor);
+
+  if (input.mode !== 'replace' && input.mode !== 'merge') {
+    throw new DomainError(400, 'Modo de importação inválido. Escolha Substituir ou Mesclar.');
+  }
+
+  const now = new Date().toISOString();
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      let usersAdded = 0;
+      let usersUpdated = 0;
+      let bulletinsAdded = 0;
+      let bulletinsUpdated = 0;
+      let bulletinsSkippedOlder = 0;
+      let tripsAdded = 0;
+      let tripsUpdated = 0;
+      let tripsSkippedOlder = 0;
+      let auditLogsAdded = 0;
+
+      const userIdMap = new Map<number, number>();
+      const userUidMap = new Map<string, number>();
+      const userEmailMap = new Map<string, number>();
+
+      if (input.mode === 'replace') {
+        await tx.delete(trips);
+        await tx.delete(bulletins);
+        await tx.delete(auditLogs);
+        await tx.delete(users).where(ne(users.id, actor.id));
+
+        let actorIncluded = false;
+        for (const u of input.users) {
+          const normalizedEmail = String(u.email || '').trim().toLowerCase();
+          const normalizedUid = String(u.uid || '').trim();
+          if (!normalizedEmail || !normalizedUid) continue;
+
+          const isActorMatch =
+            normalizedUid === actor.uid || normalizedEmail === actor.email.toLowerCase();
+
+          if (isActorMatch) {
+            actorIncluded = true;
+            await tx
+              .update(users)
+              .set({
+                name: String(u.name || actor.name || actor.email).slice(0, 120),
+                role: 'admin',
+                active: true,
+              })
+              .where(eq(users.id, actor.id));
+            userIdMap.set(Number(u.id), actor.id);
+            userUidMap.set(normalizedUid, actor.id);
+            userEmailMap.set(normalizedEmail, actor.id);
+            usersUpdated += 1;
+          } else {
+            const passwordHash =
+              typeof u.passwordHash === 'string' && u.passwordHash.includes(':')
+                ? u.passwordHash
+                : actor.passwordHash;
+            const inserted = await tx
+              .insert(users)
+              .values({
+                uid: normalizedUid,
+                name: String(u.name || normalizedEmail).slice(0, 120),
+                email: normalizedEmail,
+                passwordHash,
+                role: normalizeUserRole(u.role),
+                active: u.active !== false,
+                createdAt: u.createdAt ? new Date(u.createdAt) : new Date(),
+              })
+              .returning();
+            const createdRow = inserted[0];
+            if (typeof u.id === 'number') userIdMap.set(u.id, createdRow.id);
+            userUidMap.set(createdRow.uid, createdRow.id);
+            userEmailMap.set(createdRow.email.toLowerCase(), createdRow.id);
+            usersAdded += 1;
+          }
+        }
+
+        if (!actorIncluded) {
+          userIdMap.set(actor.id, actor.id);
+          userUidMap.set(actor.uid, actor.id);
+          userEmailMap.set(actor.email.toLowerCase(), actor.id);
+        }
+
+        const insertedBulletinIds = new Set<string>();
+        for (const b of input.bulletins) {
+          if (!b?.id) continue;
+          const resolvedUserId =
+            (typeof b.userId === 'number' ? userIdMap.get(b.userId) : undefined) ??
+            (b.ownerUid ? userUidMap.get(b.ownerUid) : undefined) ??
+            (b.ownerId ? userUidMap.get(b.ownerId) : undefined) ??
+            (b.createdByEmail ? userEmailMap.get(b.createdByEmail.toLowerCase()) : undefined) ??
+            actor.id;
+
+          await tx.insert(bulletins).values({
+            id: String(b.id).slice(0, 120),
+            userId: resolvedUserId,
+            bulletinNumber: String(b.bulletinNumber || `BDT-${Date.now()}`).slice(0, 80),
+            date: String(b.date || now.slice(0, 10)).slice(0, 20),
+            status: b.status === 'finalizado' ? 'finalizado' : 'rascunho',
+            plate: String(b.plate || '').slice(0, 20),
+            model: String(b.model || '').slice(0, 120),
+            color: String(b.color || '').slice(0, 60),
+            year: String(b.year || '').slice(0, 20),
+            currentKm: Number(b.currentKm) || 0,
+            driverName: String(b.driverName || '').slice(0, 150),
+            sector: String(b.sector || '').slice(0, 120),
+            fuelInitial: Number(b.fuelInitial) || 0,
+            fuelFinal: Number(b.fuelFinal) || 0,
+            refueled: Boolean(b.refueled),
+            refueledLiters: Number(b.refueledLiters) || 0,
+            tiresJson: JSON.stringify(b.tires && typeof b.tires === 'object' ? b.tires : {}),
+            checklistJson: JSON.stringify(
+              b.checklist && typeof b.checklist === 'object' ? b.checklist : {}
+            ),
+            vehiclePhotosJson: JSON.stringify(
+              b.vehiclePhotos && typeof b.vehiclePhotos === 'object' ? b.vehiclePhotos : {}
+            ),
+            observations: String(b.observations || ''),
+            fleetManagerSignature: String(b.fleetManagerSignature || ''),
+            fleetReleased:
+              b.fleetReleased === 'liberado' || b.fleetReleased === 'nao_liberado'
+                ? b.fleetReleased
+                : 'pendente',
+            notReleasedReason: String(b.notReleasedReason || ''),
+            residenceAddress: String(b.residenceAddress || ''),
+            residenceDepartureTime: String(b.residenceDepartureTime || ''),
+            residenceDepartureKm: Number(b.residenceDepartureKm) || 0,
+            companyArrivalTime: String(b.companyArrivalTime || ''),
+            companyArrivalKm: Number(b.companyArrivalKm) || 0,
+            team: String(b.team || ''),
+            driverSignature: String(b.driverSignature || ''),
+            additionalObservations: String(b.additionalObservations || ''),
+            createdByName: String(b.createdByName || b.driverName || ''),
+            createdByEmail: String(b.createdByEmail || ''),
+            updatedByName: String(b.updatedByName || ''),
+            updatedByEmail: String(b.updatedByEmail || ''),
+            updatedByRole: String(b.updatedByRole || ''),
+            createdAt: typeof b.createdAt === 'string' && b.createdAt ? b.createdAt : now,
+            updatedAt: typeof b.updatedAt === 'string' && b.updatedAt ? b.updatedAt : now,
+          });
+          insertedBulletinIds.add(String(b.id).slice(0, 120));
+          bulletinsAdded += 1;
+        }
+
+        for (const t of input.trips) {
+          const tripId = String(t?.id || '').slice(0, 120);
+          const bulletinId = String(t?.bulletinId || '').slice(0, 120);
+          if (!tripId || !bulletinId || !insertedBulletinIds.has(bulletinId)) continue;
+
+          await tx.insert(trips).values({
+            id: tripId,
+            bulletinId,
+            orderIndex: Number(t.orderIndex) || 1,
+            destination: String((t as any).client || t.destination || 'Cliente não informado').slice(0, 300),
+            serviceOrderNumber: String((t as any).location ?? t.serviceOrderNumber ?? '').slice(0, 120),
+            mechanic: String(t.mechanic || '').slice(0, 150),
+            departureTime: String(t.departureTime || '').slice(0, 20),
+            departureKm: Number(t.departureKm) || 0,
+            arrivalTime: String(t.arrivalTime || '').slice(0, 20),
+            arrivalKm: Number(t.arrivalKm) || 0,
+            serviceExecuted: String(t.serviceExecuted || '').slice(0, 400),
+            nextDepartureTime: String(t.nextDepartureTime || '').slice(0, 20),
+            roadConditionSummary: String(t.roadConditionSummary || '').slice(0, 500),
+            roadConditionSeverity:
+              t.roadConditionSeverity === 'livre' ||
+              t.roadConditionSeverity === 'moderado' ||
+              t.roadConditionSeverity === 'critico'
+                ? t.roadConditionSeverity
+                : 'desconhecido',
+            createdAt: typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now,
+            updatedAt: typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now,
+          });
+          tripsAdded += 1;
+        }
+
+        for (const log of input.auditLogs) {
+          if (!log || !log.action) continue;
+          await tx.insert(auditLogs).values({
+            entityType: String(log.entityType || 'bulletin'),
+            entityId: String(log.entityId || ''),
+            bulletinId: String(log.bulletinId || ''),
+            action: String(log.action || 'restore'),
+            actorUserId: Number(log.actorUserId) || actor.id,
+            actorName: String(log.actorName || ''),
+            actorEmail: String(log.actorEmail || ''),
+            actorRole: String(log.actorRole || 'motorista'),
+            details: String(log.details || ''),
+            createdAt: typeof log.createdAt === 'string' && log.createdAt ? log.createdAt : now,
+          });
+          auditLogsAdded += 1;
+        }
+      } else {
+        // MERGE MODE: Merge by record id (and email/uid for users).
+        // Conflict resolution rule: newer record (updatedAt / createdAt) wins; missing existing records are preserved.
+        const existingUsers = await tx.select().from(users);
+        const existingByUid = new Map(existingUsers.map((u) => [u.uid, u]));
+        const existingByEmail = new Map(existingUsers.map((u) => [u.email.toLowerCase(), u]));
+
+        for (const u of input.users) {
+          const normalizedEmail = String(u.email || '').trim().toLowerCase();
+          const normalizedUid = String(u.uid || '').trim();
+          if (!normalizedEmail || !normalizedUid) continue;
+
+          const existingUser =
+            existingByUid.get(normalizedUid) ?? existingByEmail.get(normalizedEmail);
+
+          if (!existingUser) {
+            const passwordHash =
+              typeof u.passwordHash === 'string' && u.passwordHash.includes(':')
+                ? u.passwordHash
+                : actor.passwordHash;
+            const inserted = await tx
+              .insert(users)
+              .values({
+                uid: normalizedUid,
+                name: String(u.name || normalizedEmail).slice(0, 120),
+                email: normalizedEmail,
+                passwordHash,
+                role: normalizeUserRole(u.role),
+                active: u.active !== false,
+                createdAt: u.createdAt ? new Date(u.createdAt) : new Date(),
+              })
+              .returning();
+            const createdRow = inserted[0];
+            existingByUid.set(createdRow.uid, createdRow);
+            existingByEmail.set(createdRow.email.toLowerCase(), createdRow);
+            if (typeof u.id === 'number') userIdMap.set(u.id, createdRow.id);
+            userUidMap.set(createdRow.uid, createdRow.id);
+            userEmailMap.set(createdRow.email.toLowerCase(), createdRow.id);
+            usersAdded += 1;
+          } else {
+            if (typeof u.id === 'number') userIdMap.set(u.id, existingUser.id);
+            userUidMap.set(normalizedUid, existingUser.id);
+            userEmailMap.set(normalizedEmail, existingUser.id);
+
+            const incomingTs = parseIsoTimestampMs(u.createdAt);
+            const existingTs = existingUser.createdAt ? existingUser.createdAt.getTime() : 0;
+            const isSelf = existingUser.id === actor.id;
+
+            if (!isSelf && incomingTs >= existingTs && u.name && u.name !== existingUser.name) {
+              await tx
+                .update(users)
+                .set({
+                  name: String(u.name).slice(0, 120),
+                  role: normalizeUserRole(u.role),
+                  active: u.active !== false,
+                })
+                .where(eq(users.id, existingUser.id));
+              usersUpdated += 1;
+            }
+          }
+        }
+
+        const existingBulletins = await tx.select().from(bulletins);
+        const existingBulletinMap = new Map(existingBulletins.map((b) => [b.id, b]));
+        const validBulletinIds = new Set(existingBulletins.map((b) => b.id));
+
+        for (const b of input.bulletins) {
+          const bId = String(b?.id || '').slice(0, 120);
+          if (!bId) continue;
+
+          const resolvedUserId =
+            (typeof b.userId === 'number' ? userIdMap.get(b.userId) : undefined) ??
+            (b.ownerUid ? userUidMap.get(b.ownerUid) : undefined) ??
+            (b.ownerId ? userUidMap.get(b.ownerId) : undefined) ??
+            (b.createdByEmail ? userEmailMap.get(b.createdByEmail.toLowerCase()) : undefined) ??
+            actor.id;
+
+          const existing = existingBulletinMap.get(bId);
+          const payloadValues = {
+            userId: resolvedUserId,
+            bulletinNumber: String(b.bulletinNumber || `BDT-${Date.now()}`).slice(0, 80),
+            date: String(b.date || now.slice(0, 10)).slice(0, 20),
+            status: b.status === 'finalizado' ? 'finalizado' : 'rascunho',
+            plate: String(b.plate || '').slice(0, 20),
+            model: String(b.model || '').slice(0, 120),
+            color: String(b.color || '').slice(0, 60),
+            year: String(b.year || '').slice(0, 20),
+            currentKm: Number(b.currentKm) || 0,
+            driverName: String(b.driverName || '').slice(0, 150),
+            sector: String(b.sector || '').slice(0, 120),
+            fuelInitial: Number(b.fuelInitial) || 0,
+            fuelFinal: Number(b.fuelFinal) || 0,
+            refueled: Boolean(b.refueled),
+            refueledLiters: Number(b.refueledLiters) || 0,
+            tiresJson: JSON.stringify(b.tires && typeof b.tires === 'object' ? b.tires : {}),
+            checklistJson: JSON.stringify(
+              b.checklist && typeof b.checklist === 'object' ? b.checklist : {}
+            ),
+            vehiclePhotosJson: JSON.stringify(
+              b.vehiclePhotos && typeof b.vehiclePhotos === 'object' ? b.vehiclePhotos : {}
+            ),
+            observations: String(b.observations || ''),
+            fleetManagerSignature: String(b.fleetManagerSignature || ''),
+            fleetReleased:
+              b.fleetReleased === 'liberado' || b.fleetReleased === 'nao_liberado'
+                ? b.fleetReleased
+                : 'pendente',
+            notReleasedReason: String(b.notReleasedReason || ''),
+            residenceAddress: String(b.residenceAddress || ''),
+            residenceDepartureTime: String(b.residenceDepartureTime || ''),
+            residenceDepartureKm: Number(b.residenceDepartureKm) || 0,
+            companyArrivalTime: String(b.companyArrivalTime || ''),
+            companyArrivalKm: Number(b.companyArrivalKm) || 0,
+            team: String(b.team || ''),
+            driverSignature: String(b.driverSignature || ''),
+            additionalObservations: String(b.additionalObservations || ''),
+            createdByName: String(b.createdByName || b.driverName || ''),
+            createdByEmail: String(b.createdByEmail || ''),
+            updatedByName: String(b.updatedByName || ''),
+            updatedByEmail: String(b.updatedByEmail || ''),
+            updatedByRole: String(b.updatedByRole || ''),
+            createdAt: typeof b.createdAt === 'string' && b.createdAt ? b.createdAt : now,
+            updatedAt: typeof b.updatedAt === 'string' && b.updatedAt ? b.updatedAt : now,
+          };
+
+          if (!existing) {
+            await tx.insert(bulletins).values({ id: bId, ...payloadValues });
+            validBulletinIds.add(bId);
+            bulletinsAdded += 1;
+          } else {
+            const incomingTs = parseIsoTimestampMs(b.updatedAt, b.createdAt);
+            const existingTs = parseIsoTimestampMs(existing.updatedAt, existing.createdAt);
+            if (incomingTs >= existingTs) {
+              await tx.update(bulletins).set(payloadValues).where(eq(bulletins.id, bId));
+              bulletinsUpdated += 1;
+            } else {
+              bulletinsSkippedOlder += 1;
+            }
+          }
+        }
+
+        const existingTrips = await tx.select().from(trips);
+        const existingTripMap = new Map(existingTrips.map((t) => [t.id, t]));
+
+        for (const t of input.trips) {
+          const tripId = String(t?.id || '').slice(0, 120);
+          const bulletinId = String(t?.bulletinId || '').slice(0, 120);
+          if (!tripId || !bulletinId || !validBulletinIds.has(bulletinId)) continue;
+
+          const existing = existingTripMap.get(tripId);
+          const tripValues = {
+            bulletinId,
+            orderIndex: Number(t.orderIndex) || 1,
+            destination: String((t as any).client || t.destination || 'Cliente não informado').slice(0, 300),
+            serviceOrderNumber: String((t as any).location ?? t.serviceOrderNumber ?? '').slice(0, 120),
+            mechanic: String(t.mechanic || '').slice(0, 150),
+            departureTime: String(t.departureTime || '').slice(0, 20),
+            departureKm: Number(t.departureKm) || 0,
+            arrivalTime: String(t.arrivalTime || '').slice(0, 20),
+            arrivalKm: Number(t.arrivalKm) || 0,
+            serviceExecuted: String(t.serviceExecuted || '').slice(0, 400),
+            nextDepartureTime: String(t.nextDepartureTime || '').slice(0, 20),
+            roadConditionSummary: String(t.roadConditionSummary || '').slice(0, 500),
+            roadConditionSeverity:
+              t.roadConditionSeverity === 'livre' ||
+              t.roadConditionSeverity === 'moderado' ||
+              t.roadConditionSeverity === 'critico'
+                ? t.roadConditionSeverity
+                : 'desconhecido',
+            createdAt: typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now,
+            updatedAt: typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now,
+          };
+
+          if (!existing) {
+            await tx.insert(trips).values({ id: tripId, ...tripValues });
+            tripsAdded += 1;
+          } else {
+            const incomingTs = parseIsoTimestampMs(t.updatedAt, t.createdAt);
+            const existingTs = parseIsoTimestampMs(existing.updatedAt, existing.createdAt);
+            if (incomingTs >= existingTs) {
+              await tx.update(trips).set(tripValues).where(eq(trips.id, tripId));
+              tripsUpdated += 1;
+            } else {
+              tripsSkippedOlder += 1;
+            }
+          }
+        }
+
+        const existingLogs = await tx.select().from(auditLogs);
+        const existingLogKeys = new Set(
+          existingLogs.map(
+            (l) => `${l.entityType}|${l.entityId}|${l.action}|${l.actorEmail}|${l.createdAt}`
+          )
+        );
+
+        for (const log of input.auditLogs) {
+          if (!log || !log.action) continue;
+          const sig = `${log.entityType || 'bulletin'}|${log.entityId || ''}|${log.action}|${
+            log.actorEmail || ''
+          }|${log.createdAt || ''}`;
+          if (existingLogKeys.has(sig)) continue;
+          existingLogKeys.add(sig);
+
+          await tx.insert(auditLogs).values({
+            entityType: String(log.entityType || 'bulletin'),
+            entityId: String(log.entityId || ''),
+            bulletinId: String(log.bulletinId || ''),
+            action: String(log.action || 'restore'),
+            actorUserId: Number(log.actorUserId) || actor.id,
+            actorName: String(log.actorName || ''),
+            actorEmail: String(log.actorEmail || ''),
+            actorRole: String(log.actorRole || 'motorista'),
+            details: String(log.details || ''),
+            createdAt: typeof log.createdAt === 'string' && log.createdAt ? log.createdAt : now,
+          });
+          auditLogsAdded += 1;
+        }
+      }
+
+      // Synchronize PostgreSQL sequences after restore/merge
+      await tx.execute(
+        sql`SELECT setval(pg_get_serial_sequence('users', 'id'), COALESCE((SELECT MAX(id) FROM users), 1), true)`
+      );
+      await tx.execute(
+        sql`SELECT setval(pg_get_serial_sequence('audit_logs', 'id'), COALESCE((SELECT MAX(id) FROM audit_logs), 1), true)`
+      );
+
+      await writeAuditLog(tx, {
+        entityType: 'backup',
+        entityId: `restore_${Date.now()}`,
+        bulletinId: '',
+        action: input.source === 'cloud' ? 'restore_backup' : 'import_backup',
+        actor,
+        details: `${
+          input.source === 'cloud' ? 'Restauração da nuvem' : 'Importação de arquivo'
+        } (${input.mode === 'replace' ? 'Substituir tudo' : 'Mesclar'}): +${bulletinsAdded} BDTs inseridos, ${bulletinsUpdated} atualizados, +${tripsAdded} deslocamentos.`,
+        createdAt: now,
+      });
+
+      const modeLabel = input.mode === 'replace' ? 'Substituição completa' : 'Mesclagem por ID';
+      return {
+        mode: input.mode,
+        appliedCounts: {
+          usersAdded,
+          usersUpdated,
+          bulletinsAdded,
+          bulletinsUpdated,
+          bulletinsSkippedOlder,
+          tripsAdded,
+          tripsUpdated,
+          tripsSkippedOlder,
+          auditLogsAdded,
+          settingsApplied: Boolean(input.settingsApplied),
+        },
+        message: `${modeLabel} concluída: ${bulletinsAdded} boletim(ns) adicionado(s), ${bulletinsUpdated} atualizado(s), ${tripsAdded} deslocamento(s) restaurado(s).`,
+      };
+    });
+
+    return result;
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    console.error('Database import backup snapshot failed:', error);
+    throw new Error('Erro ao restaurar os dados do backup no banco de dados.', {
       cause: error,
     });
   }

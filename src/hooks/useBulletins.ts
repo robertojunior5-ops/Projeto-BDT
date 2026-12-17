@@ -187,6 +187,7 @@ export function useBulletinTrips(bulletinId: string | undefined, enabled: boolea
       }
       const created = data.trip as BulletinTrip;
       setTrips((prev) => [...prev, created].sort((a, b) => a.orderIndex - b.orderIndex));
+      return created;
     },
     [bulletinId]
   );
@@ -207,6 +208,7 @@ export function useBulletinTrips(bulletinId: string | undefined, enabled: boolea
       }
       const updated = data.trip as BulletinTrip;
       setTrips((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      return updated;
     },
     [bulletinId]
   );

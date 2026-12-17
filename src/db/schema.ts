@@ -83,6 +83,7 @@ export const trips = pgTable(
     orderIndex: integer('order_index').notNull().default(1),
     destination: text('destination').notNull(),
     serviceOrderNumber: text('service_order_number').notNull().default(''),
+    mechanic: text('mechanic').notNull().default(''),
     departureTime: text('departure_time').notNull().default(''),
     departureKm: doublePrecision('departure_km').notNull().default(0),
     arrivalTime: text('arrival_time').notNull().default(''),

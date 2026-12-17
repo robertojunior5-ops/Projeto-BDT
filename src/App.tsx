@@ -1,10 +1,27 @@
-import React, { useState } from 'react';
-import { LogIn, LogOut, UserPlus } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ClipboardCheck,
+  History,
+  LayoutDashboard,
+  LogIn,
+  LogOut,
+  Moon,
+  Route,
+  Settings,
+  Sun,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { DailyTripsDashboardView } from './components/DailyTripsDashboardView';
 import { InspectionChecklistView } from './components/InspectionChecklistView';
-import { TripLogView } from './components/TripLogView';
+import { TripLogView, type TripLogHandle } from './components/TripLogView';
 import { BulletinHistoryView } from './components/BulletinHistoryView';
 import { UserManagementView } from './components/UserManagementView';
+import { SettingsView } from './components/SettingsView';
 import { BdtReportModal } from './components/BdtReportModal';
 import { AdminReportModal } from './components/AdminReportModal';
 import { useBulletins, useBulletinTrips } from './hooks/useBulletins';
@@ -16,6 +33,11 @@ import {
   registerWithCredentials,
   type AuthUser,
 } from './lib/authClient';
+import { useAppTheme } from './lib/theme';
+import {
+  runAutoCloudBackupIfDue,
+  subscribeFirebaseAdminAuth,
+} from './lib/firebaseBackup';
 import type {
   AdminReportFilters,
   AdminReportResponse,
@@ -23,9 +45,23 @@ import type {
   TrafficBulletin,
 } from './types';
 
-type ActiveTab = 'inspecao' | 'deslocamentos' | 'historico' | 'contas';
+type ActiveTab =
+  | 'dashboard'
+  | 'inspecao'
+  | 'deslocamentos'
+  | 'historico'
+  | 'contas'
+  | 'configuracoes';
 
 function AppShell() {
+  const {
+    themeId,
+    isDarkMode,
+    themes,
+    selectTheme,
+    toggleDarkLightMode,
+  } = useAppTheme();
+
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [nameInput, setNameInput] = useState('');
@@ -41,6 +77,7 @@ function AppShell() {
     bulletins,
     loadingBulletins,
     bulletinsError,
+    refreshBulletins,
     createBulletin,
     saveBulletinDraft,
     finalizeBulletin,
@@ -63,6 +100,20 @@ function AppShell() {
   const [loadingAdminReport, setLoadingAdminReport] = useState(false);
   const [adminReportError, setAdminReportError] = useState<string | null>(null);
   const [isEditingFinalized, setIsEditingFinalized] = useState(false);
+  const [autoBackupNotice, setAutoBackupNotice] = useState<string | null>(null);
+
+  const tripLogRef = useRef<TripLogHandle | null>(null);
+  const [tripFormDirty, setTripFormDirty] = useState(false);
+  const [pendingLeaveModal, setPendingLeaveModal] = useState<{
+    reason: 'editing_trip' | 'unsaved_trip_inputs' | 'unsaved_draft_bulletin';
+    label: string;
+    isEditModified: boolean;
+    localTripCount: number;
+    leavingBulletinWorkflow: boolean;
+    proceed: () => Promise<void> | void;
+  } | null>(null);
+  const [leaveModalSaving, setLeaveModalSaving] = useState(false);
+  const [leaveModalError, setLeaveModalError] = useState<string | null>(null);
 
   const isSavedBulletin = activeBulletin.id !== 'local_draft';
   const {
@@ -74,11 +125,20 @@ function AppShell() {
 
   const activeTrips = isSavedBulletin ? savedTrips : localTrips;
 
-  const navItems: { id: ActiveTab; label: string }[] = [
-    { id: 'inspecao', label: 'Inspeção' },
-    { id: 'deslocamentos', label: 'Deslocamentos' },
-    { id: 'historico', label: 'Histórico BDT' },
-    ...(user?.role === 'admin' ? [{ id: 'contas' as const, label: 'Contas e Acessos' }] : []),
+  const navItems: {
+    id: ActiveTab;
+    label: string;
+    shortLabel: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[] = [
+    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Painel', icon: LayoutDashboard },
+    { id: 'inspecao', label: 'Inspeção', shortLabel: 'Inspeção', icon: ClipboardCheck },
+    { id: 'deslocamentos', label: 'Deslocamentos', shortLabel: 'Viagens', icon: Route },
+    { id: 'historico', label: 'Histórico BDT', shortLabel: 'Histórico', icon: History },
+    ...(user?.role === 'admin'
+      ? [{ id: 'contas' as const, label: 'Contas e Acessos', shortLabel: 'Contas', icon: Users }]
+      : []),
+    { id: 'configuracoes', label: 'Configurações', shortLabel: 'Tema', icon: Settings },
   ];
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -105,6 +165,64 @@ function AppShell() {
     }
   };
 
+  useEffect(() => {
+    if (!user || user.role !== 'admin') {
+      setAutoBackupNotice(null);
+      return;
+    }
+
+    let cancelled = false;
+    let checkedSessionUid: string | null = null;
+
+    const unsubscribe = subscribeFirebaseAdminAuth((fbSession) => {
+      if (cancelled || !fbSession) return;
+      if (checkedSessionUid === fbSession.uid) return;
+      checkedSessionUid = fbSession.uid;
+
+      void runAutoCloudBackupIfDue(user)
+        .then((res) => {
+          if (!cancelled && res.created && res.record) {
+            setAutoBackupNotice(
+              `Backup automático diário criado na nuvem às ${new Date(
+                res.record.createdAtMs
+              ).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`
+            );
+          }
+        })
+        .catch(() => {
+          // Non-blocking background auto backup: never interrupt app startup
+        });
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [user]);
+
+  const handleDataRestored = useCallback(async () => {
+    await refreshBulletins();
+    let refreshedUserName = user?.name || user?.email || '';
+    try {
+      const meResp = await authFetch('/api/auth/me');
+      if (meResp.ok) {
+        const meData = await meResp.json().catch(() => null);
+        if (meData?.user) {
+          setUser(meData.user as AuthUser);
+          refreshedUserName = meData.user.name || meData.user.email || refreshedUserName;
+        }
+      }
+    } catch {
+      // Keep active user session if /api/auth/me fails transiently
+    }
+    setLocalTrips([]);
+    setIsEditingFinalized(false);
+    setSaveFeedback(null);
+    setReportState(null);
+    setAdminReport(null);
+    setActiveBulletin(buildNewLocalBulletin(refreshedUserName));
+  }, [refreshBulletins, user, buildNewLocalBulletin]);
+
   const handleSignOut = () => {
     clearAccessToken();
     setUser(null);
@@ -114,6 +232,7 @@ function AppShell() {
     setReportState(null);
     setAdminReport(null);
     setAdminReportError(null);
+    setAutoBackupNotice(null);
     setIsEditingFinalized(false);
     setAuthError(null);
     setActiveTab('inspecao');
@@ -168,28 +287,28 @@ function AppShell() {
     }
   };
 
-  const handleAddTrip = async (tripData: Omit<BulletinTrip, 'id' | 'ownerId' | 'bulletinId'>) => {
+  const handleAddTrip = async (
+    tripData: Omit<BulletinTrip, 'id' | 'ownerId' | 'bulletinId'>
+  ): Promise<BulletinTrip | void> => {
     if (isSavedBulletin) {
-      await addSavedTrip(tripData);
-    } else {
-      setLocalTrips((prev) => [
-        ...prev,
-        {
-          ...tripData,
-          id: `local_trip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          ownerId: user?.uid || 'local',
-          bulletinId: 'local_draft',
-        },
-      ]);
+      return await addSavedTrip(tripData);
     }
+    const createdLocal: BulletinTrip = {
+      ...tripData,
+      id: `local_trip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ownerId: user?.uid || 'local',
+      bulletinId: 'local_draft',
+    };
+    setLocalTrips((prev) => [...prev, createdLocal]);
+    return createdLocal;
   };
 
-  const handleUpdateTrip = async (trip: BulletinTrip) => {
+  const handleUpdateTrip = async (trip: BulletinTrip): Promise<BulletinTrip | void> => {
     if (isSavedBulletin) {
-      await updateSavedTrip(trip);
-    } else {
-      setLocalTrips((prev) => prev.map((t) => (t.id === trip.id ? trip : t)));
+      return await updateSavedTrip(trip);
     }
+    setLocalTrips((prev) => prev.map((t) => (t.id === trip.id ? trip : t)));
+    return trip;
   };
 
   const handleDeleteTrip = async (tripId: string) => {
@@ -200,13 +319,186 @@ function AppShell() {
     }
   };
 
-  const handleCreateNewBulletin = () => {
-    setActiveBulletin(buildNewLocalBulletin(user?.name || user?.email));
-    setLocalTrips([]);
-    setSaveFeedback(null);
-    setIsEditingFinalized(false);
-    setActiveTab('inspecao');
+  useEffect(() => {
+    if (activeTab !== 'deslocamentos') {
+      setTripFormDirty(false);
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!user) return;
+    const hasPendingWork =
+      (activeTab === 'deslocamentos' && tripFormDirty) ||
+      (!isSavedBulletin && localTrips.length > 0);
+    if (!hasPendingWork) return;
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [user, activeTab, tripFormDirty, isSavedBulletin, localTrips.length]);
+
+  const runWithUnsavedTripGuard = useCallback(
+    (proceed: () => Promise<void> | void, options?: { leavingBulletinWorkflow?: boolean }) => {
+      const leavingWorkflow = options?.leavingBulletinWorkflow ?? false;
+
+      if (activeTab === 'deslocamentos' && tripLogRef.current) {
+        const guard = tripLogRef.current.getGuardState();
+        if (guard.isEditing) {
+          setLeaveModalError(null);
+          setPendingLeaveModal({
+            reason: 'editing_trip',
+            label: guard.activeLabel,
+            isEditModified: guard.isEditModified,
+            localTripCount: localTrips.length,
+            leavingBulletinWorkflow: leavingWorkflow,
+            proceed,
+          });
+          return;
+        }
+        if (guard.hasUnsavedInputs) {
+          setLeaveModalError(null);
+          setPendingLeaveModal({
+            reason: 'unsaved_trip_inputs',
+            label: guard.activeLabel,
+            isEditModified: false,
+            localTripCount: localTrips.length,
+            leavingBulletinWorkflow: leavingWorkflow,
+            proceed,
+          });
+          return;
+        }
+      }
+
+      if (leavingWorkflow && !isSavedBulletin && localTrips.length > 0) {
+        setLeaveModalError(null);
+        setPendingLeaveModal({
+          reason: 'unsaved_draft_bulletin',
+          label: activeBulletin.bulletinNumber,
+          isEditModified: false,
+          localTripCount: localTrips.length,
+          leavingBulletinWorkflow: true,
+          proceed,
+        });
+        return;
+      }
+
+      void proceed();
+    },
+    [activeTab, isSavedBulletin, localTrips.length, activeBulletin.bulletinNumber]
+  );
+
+  const navigateToTab = useCallback(
+    (nextTab: ActiveTab) => {
+      if (nextTab === activeTab) return;
+      const leavingWorkflow = nextTab !== 'inspecao' && nextTab !== 'deslocamentos';
+      runWithUnsavedTripGuard(() => setActiveTab(nextTab), {
+        leavingBulletinWorkflow: leavingWorkflow,
+      });
+    },
+    [activeTab, runWithUnsavedTripGuard]
+  );
+
+  const handleConfirmLeaveWithSave = async () => {
+    if (!pendingLeaveModal) return;
+    setLeaveModalSaving(true);
+    setLeaveModalError(null);
+
+    try {
+      let nextTripsSnapshot = localTrips;
+
+      if (
+        pendingLeaveModal.reason === 'editing_trip' ||
+        pendingLeaveModal.reason === 'unsaved_trip_inputs'
+      ) {
+        const result = await tripLogRef.current?.savePendingTrip();
+        if (!result?.saved) {
+          setLeaveModalError(
+            'Não foi possível salvar o deslocamento atual. Verifique se o campo Cliente foi preenchido.'
+          );
+          return;
+        }
+        if (!isSavedBulletin && result.createdOrUpdatedTrip) {
+          if (pendingLeaveModal.reason === 'editing_trip') {
+            nextTripsSnapshot = localTrips.map((t) =>
+              t.id === result.createdOrUpdatedTrip!.id ? result.createdOrUpdatedTrip! : t
+            );
+          } else {
+            nextTripsSnapshot = [...localTrips, result.createdOrUpdatedTrip];
+          }
+        }
+      }
+
+      if (
+        !isSavedBulletin &&
+        (pendingLeaveModal.leavingBulletinWorkflow ||
+          pendingLeaveModal.reason === 'unsaved_draft_bulletin')
+      ) {
+        const created = await createBulletin(activeBulletin, nextTripsSnapshot);
+        setLocalTrips([]);
+        setActiveBulletin(created);
+      }
+
+      const proceedFn = pendingLeaveModal.proceed;
+      setPendingLeaveModal(null);
+      await proceedFn();
+    } catch (err: any) {
+      setLeaveModalError(err?.message || 'Erro ao salvar o deslocamento antes de sair.');
+    } finally {
+      setLeaveModalSaving(false);
+    }
   };
+
+  const handleDiscardAndLeave = async () => {
+    if (!pendingLeaveModal) return;
+    tripLogRef.current?.discardPendingTrip();
+    const proceedFn = pendingLeaveModal.proceed;
+    setPendingLeaveModal(null);
+    setLeaveModalError(null);
+    await proceedFn();
+  };
+
+  const handleCreateNewBulletin = () => {
+    runWithUnsavedTripGuard(
+      () => {
+        setActiveBulletin(buildNewLocalBulletin(user?.name || user?.email));
+        setLocalTrips([]);
+        setSaveFeedback(null);
+        setIsEditingFinalized(false);
+        setActiveTab('inspecao');
+      },
+      { leavingBulletinWorkflow: true }
+    );
+  };
+
+  const handleOpenBulletinById = useCallback(
+    async (bulletinId: string) => {
+      runWithUnsavedTripGuard(
+        async () => {
+          const existing = bulletins.find((b) => b.id === bulletinId);
+          if (existing) {
+            setActiveBulletin(existing);
+            setSaveFeedback(null);
+            setIsEditingFinalized(false);
+            setActiveTab('deslocamentos');
+            return;
+          }
+          const resp = await authFetch(`/api/bulletins/${encodeURIComponent(bulletinId)}`);
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok && data?.bulletin) {
+            setActiveBulletin(data.bulletin as TrafficBulletin);
+            setSaveFeedback(null);
+            setIsEditingFinalized(false);
+            setActiveTab('deslocamentos');
+          }
+        },
+        { leavingBulletinWorkflow: true }
+      );
+    },
+    [bulletins, runWithUnsavedTripGuard]
+  );
 
   const handleOpenCurrentReport = () => {
     setReportState({
@@ -258,88 +550,100 @@ function AppShell() {
   return (
     <>
       <div
-        className={`min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col ${
+        className={`min-h-screen flex flex-col ${
           reportState || adminReport ? 'no-print' : ''
         }`}
       >
         {/* Strict 3-Zone Top Bar Contract */}
-        <header className="bg-white border-b border-slate-200 no-print">
-          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        <header className="bdt-header-bar border-b no-print">
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
             <button
               type="button"
-              onClick={() => setActiveTab('inspecao')}
-              className="text-base sm:text-lg font-bold tracking-tight text-[#0B3B66] whitespace-nowrap shrink-0"
+              onClick={() => navigateToTab('inspecao')}
+              className="text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0 truncate min-h-[44px] inline-flex items-center"
+              style={{ color: 'var(--accent-soft-text)' }}
             >
               Boletim Diário de Tráfego
             </button>
 
             {user && (
-              <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-                {navItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                      activeTab === item.id
-                        ? 'text-[#0B3B66] border-[#0B3B66] font-semibold'
-                        : 'text-slate-600 border-transparent hover:text-slate-900 hover:border-slate-300'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+              <nav className="hidden lg:flex items-center gap-4 xl:gap-6 text-sm font-medium">
+                {navItems.map((item) => {
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateToTab(item.id)}
+                      className="py-1 transition-colors whitespace-nowrap shrink-0 border-b-2"
+                      style={{
+                        color: isActive ? 'var(--accent-soft-text)' : 'var(--text-secondary)',
+                        borderColor: isActive ? 'var(--accent)' : 'transparent',
+                        fontWeight: isActive ? 600 : 500,
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
               </nav>
             )}
 
-            <div className="shrink-0" />
-          </div>
-
-          {user && (
-            <div className="md:hidden border-t border-slate-200 px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium">
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`py-1 whitespace-nowrap shrink-0 ${
-                    activeTab === item.id
-                      ? 'text-[#0B3B66] font-semibold underline underline-offset-4'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={toggleDarkLightMode}
+                aria-label={
+                  isDarkMode ? 'Alternar para modo claro' : 'Alternar para modo escuro'
+                }
+                title={isDarkMode ? 'Alternar para modo claro' : 'Alternar para modo escuro'}
+                className="bdt-btn-secondary inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 min-w-[44px]"
+              >
+                {isDarkMode ? (
+                  <>
+                    <Sun className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">Modo Claro</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">Modo Escuro</span>
+                  </>
+                )}
+              </button>
             </div>
-          )}
+          </div>
         </header>
 
         {!user ? (
-          <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-12 flex items-center justify-center">
-            <div className="max-w-md w-full bg-white border border-slate-200 rounded-lg p-7 space-y-6">
+          <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex items-center justify-center">
+            <div className="max-w-md w-full bdt-panel rounded-lg p-5 sm:p-7 space-y-6">
               <div>
-                <div className="text-xs font-medium text-slate-500">IATR Gestão em Frotas</div>
-                <h1 className="mt-1 text-xl font-bold text-slate-900 tracking-tight">
+                <div className="text-xs font-medium bdt-text-muted">IATR Gestão em Frotas</div>
+                <h1 className="mt-1 text-xl font-bold tracking-tight">
                   Acesso ao Sistema BDT
                 </h1>
-                <p className="mt-1.5 text-sm text-slate-600">
+                <p className="mt-1.5 text-sm bdt-text-secondary">
                   Entre com suas credenciais ou crie uma conta para acessar o banco de dados conforme seu nível de permissão.
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 border border-slate-200 rounded-md text-xs font-medium">
+              <div className="grid grid-cols-2 gap-1 p-1 bdt-panel-subtle rounded-md text-xs font-medium">
                 <button
                   type="button"
                   onClick={() => {
                     setAuthMode('login');
                     setAuthError(null);
                   }}
-                  className={`py-1.5 rounded transition-colors ${
+                  className="py-2 min-h-[44px] sm:min-h-[36px] rounded transition-colors font-semibold"
+                  style={
                     authMode === 'login'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                      ? {
+                          backgroundColor: 'var(--surface-panel)',
+                          color: 'var(--text-primary)',
+                        }
+                      : { color: 'var(--text-muted)' }
+                  }
                 >
                   Entrar
                 </button>
@@ -349,18 +653,22 @@ function AppShell() {
                     setAuthMode('register');
                     setAuthError(null);
                   }}
-                  className={`py-1.5 rounded transition-colors ${
+                  className="py-2 min-h-[44px] sm:min-h-[36px] rounded transition-colors font-semibold"
+                  style={
                     authMode === 'register'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                      ? {
+                          backgroundColor: 'var(--surface-panel)',
+                          color: 'var(--text-primary)',
+                        }
+                      : { color: 'var(--text-muted)' }
+                  }
                 >
                   Criar Conta
                 </button>
               </div>
 
               {authError && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800">
+                <div className="p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200">
                   {authError}
                 </div>
               )}
@@ -368,7 +676,7 @@ function AppShell() {
               <form onSubmit={handleAuthSubmit} className="space-y-4">
                 {authMode === 'register' && (
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                    <label className="block text-xs font-medium bdt-text-secondary mb-1">
                       Nome completo
                     </label>
                     <input
@@ -377,13 +685,13 @@ function AppShell() {
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
                       placeholder="Ex: Carlos Silva"
-                      className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+                      className="w-full px-3 py-2 bdt-input rounded-md"
                     />
                   </div>
                 )}
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium bdt-text-secondary mb-1">
                     E-mail ou Usuário
                   </label>
                   <input
@@ -393,12 +701,14 @@ function AppShell() {
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
                     placeholder="Ex: motorista.01 ou nome@empresa.com.br"
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+                    className="w-full px-3 py-2 bdt-input rounded-md"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Senha</label>
+                  <label className="block text-xs font-medium bdt-text-secondary mb-1">
+                    Senha
+                  </label>
                   <input
                     type="password"
                     required
@@ -406,14 +716,14 @@ function AppShell() {
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
                     placeholder="Mínimo 6 caracteres"
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
+                    className="w-full px-3 py-2 bdt-input rounded-md"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={authBusy}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#0B3B66] rounded-md hover:bg-[#082D4F] disabled:opacity-60 transition-colors"
+                  className="w-full bdt-btn-primary inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md disabled:opacity-60 transition-colors"
                 >
                   {authMode === 'login' ? (
                     <LogIn className="w-4 h-4" />
@@ -434,31 +744,37 @@ function AppShell() {
         ) : (
           <>
             {/* Secondary Workspace Toolbar */}
-            <div className="bg-slate-50 border-b border-slate-200 no-print">
-              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <div className="bdt-panel-subtle border-x-0 border-t-0 border-b no-print">
+              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs bdt-text-secondary">
                 <div className="flex flex-wrap items-center gap-2">
                   <span>IATR Gestão em Frotas</span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono">
+                  <span className="font-mono break-all sm:break-normal">
                     BDT Ativo: {activeBulletin.bulletinNumber}
                     {activeBulletin.plate ? ` (${activeBulletin.plate})` : ''}
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 text-slate-500">
-                  <span>
+                <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 bdt-text-muted">
+                  <span className="hidden sm:inline">
                     {isSavedBulletin
                       ? 'Salvo no banco de dados PostgreSQL'
                       : 'Novo boletim em preenchimento'}
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-medium text-slate-700">
+                  <span className="hidden sm:inline" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-medium truncate max-w-[220px] sm:max-w-none" style={{ color: 'var(--text-primary)' }}>
                     {user.name || user.email} ({formatRoleLabel(user.role)})
                   </span>
                   <button
                     type="button"
-                    onClick={handleSignOut}
-                    className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-medium"
+                    onClick={() =>
+                      runWithUnsavedTripGuard(handleSignOut, {
+                        leavingBulletinWorkflow: true,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 font-medium min-h-[44px] sm:min-h-0 px-2 sm:px-0 bdt-text-secondary hover:opacity-80"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>Sair</span>
@@ -468,11 +784,19 @@ function AppShell() {
             </div>
 
             {/* Main Content */}
-            <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-8">
+            <main className="flex-1 max-w-[1280px] w-full mx-auto px-3 sm:px-6 py-5 sm:py-8 pb-24 lg:pb-8">
               {bulletinsError && (
-                <div className="mb-6 p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-800 no-print">
+                <div className="mb-6 p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200 no-print">
                   {bulletinsError}
                 </div>
+              )}
+
+              {activeTab === 'dashboard' && (
+                <DailyTripsDashboardView
+                  userRole={user.role}
+                  onOpenBulletinById={handleOpenBulletinById}
+                  onGoToTripsTab={() => setActiveTab('deslocamentos')}
+                />
               )}
 
               {activeTab === 'inspecao' && (
@@ -492,6 +816,7 @@ function AppShell() {
 
               {activeTab === 'deslocamentos' && (
                 <TripLogView
+                  ref={tripLogRef}
                   bulletin={activeBulletin}
                   userRole={user.role}
                   trips={activeTrips}
@@ -508,6 +833,7 @@ function AppShell() {
                   onUpdateTrip={handleUpdateTrip}
                   onDeleteTrip={handleDeleteTrip}
                   onOpenReport={handleOpenCurrentReport}
+                  onDirtyChange={setTripFormDirty}
                 />
               )}
 
@@ -521,16 +847,26 @@ function AppShell() {
                   loadingAdminReport={loadingAdminReport}
                   adminReportError={adminReportError}
                   onSelectBulletin={(selected) => {
-                    setActiveBulletin(selected);
-                    setSaveFeedback(null);
-                    setIsEditingFinalized(false);
-                    setActiveTab('inspecao');
+                    runWithUnsavedTripGuard(
+                      () => {
+                        setActiveBulletin(selected);
+                        setSaveFeedback(null);
+                        setIsEditingFinalized(false);
+                        setActiveTab('inspecao');
+                      },
+                      { leavingBulletinWorkflow: true }
+                    );
                   }}
                   onEditFinalizedBulletin={(selected) => {
-                    setActiveBulletin(selected);
-                    setSaveFeedback(null);
-                    setIsEditingFinalized(true);
-                    setActiveTab('inspecao');
+                    runWithUnsavedTripGuard(
+                      () => {
+                        setActiveBulletin(selected);
+                        setSaveFeedback(null);
+                        setIsEditingFinalized(true);
+                        setActiveTab('inspecao');
+                      },
+                      { leavingBulletinWorkflow: true }
+                    );
                   }}
                   onOpenReport={handleOpenHistoryReport}
                   onOpenAdminReport={handleOpenAdminReport}
@@ -547,13 +883,72 @@ function AppShell() {
               {activeTab === 'contas' && user.role === 'admin' && (
                 <UserManagementView currentUserId={user.id} />
               )}
+
+              {activeTab === 'configuracoes' && (
+                <SettingsView
+                  user={user}
+                  themes={themes}
+                  activeThemeId={themeId}
+                  isDarkMode={isDarkMode}
+                  onSelectTheme={selectTheme}
+                  onToggleDarkLight={toggleDarkLightMode}
+                  onSignOut={() =>
+                    runWithUnsavedTripGuard(handleSignOut, {
+                      leavingBulletinWorkflow: true,
+                    })
+                  }
+                  onDataRestored={handleDataRestored}
+                  autoBackupNotice={autoBackupNotice}
+                />
+              )}
             </main>
+
+            {/* Mobile Bottom Navigation Bar */}
+            <nav
+              aria-label="Navegação principal mobile"
+              className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bdt-header-bar border-t pb-[env(safe-area-inset-bottom)] no-print"
+            >
+              <div
+                className={`grid h-16 items-center ${
+                  navItems.length >= 6
+                    ? 'grid-cols-6'
+                    : navItems.length === 5
+                    ? 'grid-cols-5'
+                    : 'grid-cols-4'
+                }`}
+              >
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateToTab(item.id)}
+                      className="flex flex-col items-center justify-center gap-1 min-h-[48px] px-1 transition-colors"
+                      style={{
+                        color: isActive ? 'var(--accent-soft-text)' : 'var(--text-muted)',
+                      }}
+                    >
+                      <Icon className="w-5 h-5 shrink-0" />
+                      <span className="text-[11px] font-medium leading-none truncate max-w-full">
+                        {item.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
           </>
         )}
 
         {/* Clean Institutional Footer */}
-        <footer className="bg-white border-t border-slate-200 py-5 no-print">
-          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+        <footer
+          className={`bdt-panel border-x-0 border-b-0 py-5 no-print ${
+            user ? 'pb-24 lg:pb-5' : ''
+          }`}
+        >
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs bdt-text-muted text-center sm:text-left">
             <span>Boletim Diário de Tráfego · IATR Gestão em Frotas</span>
             <span>(21) 2272-5000 · contato@iatr.com.br · www.iatr.com.br</span>
           </div>
@@ -573,6 +968,122 @@ function AppShell() {
           report={adminReport}
           onClose={() => setAdminReport(null)}
         />
+      )}
+
+      {pendingLeaveModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar salvamento de deslocamento"
+        >
+          <div className="bdt-panel rounded-lg w-full max-w-lg p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-md bg-amber-500/15 text-amber-500 shrink-0 mt-0.5">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-base font-bold">
+                    {pendingLeaveModal.reason === 'editing_trip'
+                      ? 'Deslocamento em modo de edição'
+                      : pendingLeaveModal.reason === 'unsaved_trip_inputs'
+                      ? 'Deslocamento ainda não salvo'
+                      : 'Deslocamentos em rascunho não salvos'}
+                  </h2>
+                  <p className="text-xs sm:text-sm bdt-text-secondary">
+                    {pendingLeaveModal.reason === 'editing_trip' ? (
+                      <>
+                        O registro{' '}
+                        <strong>{pendingLeaveModal.label || 'atual'}</strong> está em modo
+                        de edição
+                        {pendingLeaveModal.isEditModified
+                          ? ' com alterações pendentes'
+                          : ''}
+                        . Deseja salvar o deslocamento atual antes de mudar de página?
+                      </>
+                    ) : pendingLeaveModal.reason === 'unsaved_trip_inputs' ? (
+                      <>
+                        Você iniciou o preenchimento do deslocamento{' '}
+                        <strong>{pendingLeaveModal.label || 'atual'}</strong> e ainda não
+                        salvou este registro. Deseja salvá-lo antes de mudar de página?
+                      </>
+                    ) : (
+                      <>
+                        O boletim <strong>{pendingLeaveModal.label}</strong> possui{' '}
+                        <strong>{pendingLeaveModal.localTripCount}</strong> deslocamento(s)
+                        que ainda não foram salvos no banco de dados. Deseja salvar antes
+                        de sair?
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={leaveModalSaving}
+                onClick={() => {
+                  setPendingLeaveModal(null);
+                  setLeaveModalError(null);
+                }}
+                aria-label="Fechar aviso"
+                className="min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[34px] inline-flex items-center justify-center bdt-text-muted hover:opacity-80 rounded shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {leaveModalError && (
+              <div className="p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200">
+                {leaveModalError}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row-reverse flex-wrap items-stretch sm:items-center gap-2 pt-2 border-t bdt-border">
+              <button
+                type="button"
+                disabled={leaveModalSaving}
+                onClick={() => void handleConfirmLeaveWithSave()}
+                className="bdt-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-md disabled:opacity-60 transition-colors"
+              >
+                <Check className="w-4 h-4 shrink-0" />
+                <span>
+                  {leaveModalSaving
+                    ? 'Salvando...'
+                    : pendingLeaveModal.reason === 'unsaved_draft_bulletin'
+                    ? 'Salvar boletim e sair'
+                    : 'Salvar deslocamento e sair'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={leaveModalSaving}
+                onClick={() => void handleDiscardAndLeave()}
+                className="bdt-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-md disabled:opacity-60 transition-colors"
+              >
+                <span>
+                  {pendingLeaveModal.reason === 'unsaved_draft_bulletin'
+                    ? 'Sair sem salvar no banco'
+                    : 'Descartar e mudar de página'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={leaveModalSaving}
+                onClick={() => {
+                  setPendingLeaveModal(null);
+                  setLeaveModalError(null);
+                }}
+                className="bdt-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-md disabled:opacity-60 transition-colors sm:mr-auto"
+              >
+                <span>Continuar editando</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

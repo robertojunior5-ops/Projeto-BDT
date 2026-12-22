@@ -242,10 +242,10 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
             <input
               type="password"
               required
-              minLength={12}
+              minLength={10}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Mín. 12 caracteres"
+              placeholder="Mín. 10 caracteres"
               className="w-full px-3 py-2 bdt-input rounded-md"
             />
           </div>
@@ -302,10 +302,10 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
             <input
               type="password"
               required
-              minLength={12}
+              minLength={10}
               value={resetPassword}
               onChange={(e) => setResetPassword(e.target.value)}
-              placeholder="Mín. 12 caracteres"
+              placeholder="Mín. 10 caracteres"
               className="w-full px-3 py-2 bdt-input rounded-md"
             />
           </div>

@@ -279,8 +279,8 @@ app.post('/api/auth/register', async (req, res) => {
       res.status(400).json({ error: 'Informe um e-mail ou usuário com pelo menos 3 caracteres.' });
       return;
     }
-    if (password.length < 12 || password.length > 128) {
-      res.status(400).json({ error: 'A senha deve ter entre 12 e 128 caracteres.' });
+    if (password.length < 10 || password.length > 128) {
+      res.status(400).json({ error: 'A senha deve ter entre 10 e 128 caracteres.' });
       return;
     }
 
@@ -397,8 +397,8 @@ app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Informe um e-mail ou usuário com pelo menos 3 caracteres.' });
       return;
     }
-    if (password.length < 12 || password.length > 128) {
-      res.status(400).json({ error: 'A senha deve ter entre 12 e 128 caracteres.' });
+    if (password.length < 10 || password.length > 128) {
+      res.status(400).json({ error: 'A senha deve ter entre 10 e 128 caracteres.' });
       return;
     }
 
@@ -459,8 +459,8 @@ app.patch('/api/users/:id/password', requireAuth, async (req: AuthRequest, res) 
       res.status(400).json({ error: 'Identificador de usuário inválido.' });
       return;
     }
-    if (password.length < 12 || password.length > 128) {
-      res.status(400).json({ error: 'A senha deve ter entre 12 e 128 caracteres.' });
+    if (password.length < 10 || password.length > 128) {
+      res.status(400).json({ error: 'A senha deve ter entre 10 e 128 caracteres.' });
       return;
     }
     const updated = await resetUserPasswordByAdmin(targetId, await hashPassword(password));

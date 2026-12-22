@@ -735,10 +735,10 @@ function AppShell() {
                   <input
                     type="password"
                     required
-                    minLength={authMode === 'register' ? 12 : 1}
+                    minLength={authMode === 'register' ? 10 : 1}
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder={authMode === 'register' ? 'Mínimo 12 caracteres' : 'Sua senha'}
+                    placeholder={authMode === 'register' ? 'Mínimo 10 caracteres' : 'Sua senha'}
                     className="w-full px-3 py-2 bdt-input rounded-md"
                   />
                 </div>

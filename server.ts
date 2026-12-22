@@ -770,8 +770,42 @@ app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Rota de API não encontrada.' });
 });
 
+async function applyTemporaryAdminPasswordReset() {
+  const resetPassword = process.env.ADMIN_RESET_PASSWORD;
+  if (!resetPassword) return;
+
+  if (resetPassword.length < 12 || resetPassword.length > 128) {
+    console.error('Temporary admin password reset skipped: invalid password length.');
+    return;
+  }
+
+  const admin = await findUserByEmail('roberto.ramos');
+  if (!admin || admin.id !== 6 || admin.email !== 'roberto.ramos' || admin.role !== 'admin' || !admin.active) {
+    console.error('Temporary admin password reset skipped: target account mismatch.');
+    return;
+  }
+
+  if (await verifyPassword(resetPassword, admin.passwordHash)) {
+    console.log('Temporary admin password reset already applied.');
+    return;
+  }
+
+  await resetUserPasswordByAdmin(admin.id, await hashPassword(resetPassword));
+  const updatedAdmin = await findUserByEmail('roberto.ramos');
+  if (!updatedAdmin || !(await verifyPassword(resetPassword, updatedAdmin.passwordHash))) {
+    throw new Error('Temporary admin password reset verification failed.');
+  }
+  console.log('Temporary admin password reset applied.');
+}
+
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
+
+  try {
+    await applyTemporaryAdminPasswordReset();
+  } catch {
+    console.error('Temporary admin password reset failed.');
+  }
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

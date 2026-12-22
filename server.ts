@@ -11,6 +11,7 @@ import {
 import {
   DomainError,
   createBulletinWithTrips,
+  countUserAccounts,
   createTripForUser,
   deleteBulletinForUser,
   deleteTripForUser,
@@ -29,6 +30,7 @@ import {
   queryDailyVehicleTripsDashboard,
   recordBackupAuditEventForAdmin,
   registerUserAccount,
+  resetUserPasswordByAdmin,
   toAccountUser,
   updateBulletinDraftForUser,
   updateTripForUser,
@@ -43,6 +45,34 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.use('/api/admin/backup/import', express.json({ limit: '25mb' }));
 app.use(express.json({ limit: '4mb' }));
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  next();
+});
+
+type RateBucket = { count: number; resetAt: number };
+const rateBuckets = new Map<string, RateBucket>();
+function rateLimit(key: string, max: number, windowMs: number): boolean {
+  const now = Date.now();
+  const bucket = rateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  bucket.count += 1;
+  return bucket.count <= max;
+}
+function clientRateKey(req: express.Request, scope: string, identity = ''): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  const ip = (Array.isArray(forwarded) ? forwarded[0] : forwarded || req.ip || 'unknown')
+    .split(',')[0]
+    .trim();
+  return `${scope}:${ip}:${identity.toLowerCase()}`;
+}
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: new Date().toISOString() });
@@ -65,7 +95,11 @@ function sanitizePercent(value: unknown, fallback = 50): number {
 
 function sanitizeIsoDate(value: unknown): string {
   const s = typeof value === 'string' ? value.trim() : '';
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : new Date().toISOString().slice(0, 10);
+  if (!s) return new Date().toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    throw new DomainError(400, 'Data inválida. Use o formato AAAA-MM-DD.');
+  }
+  return s;
 }
 
 function sanitizeCheckMap(input: unknown): Record<string, 'S' | 'N' | 'A' | ''> {
@@ -202,8 +236,7 @@ function handleRouteError(res: express.Response, err: unknown, fallbackMessage: 
     return;
   }
   console.error(fallbackMessage, err);
-  const message = err instanceof Error ? err.message : fallbackMessage;
-  res.status(500).json({ error: message });
+  res.status(500).json({ error: fallbackMessage });
 }
 
 async function requireAdminUser(req: AuthRequest) {
@@ -223,6 +256,14 @@ async function requireSupervisorUser(req: AuthRequest) {
   return dbUser;
 }
 
+app.get('/api/auth/bootstrap-status', async (_req, res) => {
+  try {
+    res.json({ registrationOpen: (await countUserAccounts()) === 0 });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao verificar o cadastro inicial.');
+  }
+});
+
 app.post('/api/auth/register', async (req, res) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -230,12 +271,16 @@ app.post('/api/auth/register', async (req, res) => {
     const email = sanitizeText(body.email, 150).toLowerCase();
     const password = typeof body.password === 'string' ? body.password : '';
 
+    if (!rateLimit(clientRateKey(req, 'register', email), 5, 60 * 60 * 1000)) {
+      res.status(429).json({ error: 'Muitas tentativas. Aguarde e tente novamente.' });
+      return;
+    }
     if (email.length < 3) {
       res.status(400).json({ error: 'Informe um e-mail ou usuário com pelo menos 3 caracteres.' });
       return;
     }
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'A senha deve ter entre 6 e 128 caracteres.' });
+    if (password.length < 12 || password.length > 128) {
+      res.status(400).json({ error: 'A senha deve ter entre 12 e 128 caracteres.' });
       return;
     }
 
@@ -272,6 +317,10 @@ app.post('/api/auth/login', async (req, res) => {
 
     if (!email || !password) {
       res.status(400).json({ error: 'Informe usuário/e-mail e senha.' });
+      return;
+    }
+    if (!rateLimit(clientRateKey(req, 'login', email), 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Muitas tentativas de login. Aguarde 15 minutos.' });
       return;
     }
 
@@ -348,8 +397,8 @@ app.post('/api/users', requireAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: 'Informe um e-mail ou usuário com pelo menos 3 caracteres.' });
       return;
     }
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'A senha deve ter entre 6 e 128 caracteres.' });
+    if (password.length < 12 || password.length > 128) {
+      res.status(400).json({ error: 'A senha deve ter entre 12 e 128 caracteres.' });
       return;
     }
 
@@ -397,6 +446,27 @@ app.patch('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
     res.json({ user: updated });
   } catch (err) {
     handleRouteError(res, err, 'Erro ao atualizar conta de usuário.');
+  }
+});
+
+app.patch('/api/users/:id/password', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    await requireAdminUser(req);
+    const targetId = Number(req.params.id);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      res.status(400).json({ error: 'Identificador de usuário inválido.' });
+      return;
+    }
+    if (password.length < 12 || password.length > 128) {
+      res.status(400).json({ error: 'A senha deve ter entre 12 e 128 caracteres.' });
+      return;
+    }
+    const updated = await resetUserPasswordByAdmin(targetId, await hashPassword(password));
+    res.json({ user: updated });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao redefinir a senha do usuário.');
   }
 });
 
@@ -453,7 +523,6 @@ app.get('/api/admin/bulletins/report', requireAuth, async (req: AuthRequest, res
 app.get('/api/admin/backup/export', requireAuth, async (req: AuthRequest, res) => {
   try {
     const actor = await requireAdminUser(req);
-    const skipAudit = req.query.audit === 'false';
     const purpose =
       req.query.purpose === 'cloud'
         ? 'Snapshot gerado para backup em nuvem Firebase.'
@@ -461,7 +530,7 @@ app.get('/api/admin/backup/export', requireAuth, async (req: AuthRequest, res) =
         ? 'Snapshot automático de segurança antes de restauração.'
         : undefined;
     const snapshot = await exportFullSystemSnapshotForAdmin(actor, {
-      recordAudit: !skipAudit,
+      recordAudit: true,
       auditDetails: purpose,
     });
     res.json({
@@ -695,6 +764,10 @@ app.get('/api/dashboard/daily-trips', requireAuth, async (req: AuthRequest, res)
   } catch (err) {
     handleRouteError(res, err, 'Erro ao carregar o painel diário de deslocamentos.');
   }
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Rota de API não encontrada.' });
 });
 
 async function startServer() {

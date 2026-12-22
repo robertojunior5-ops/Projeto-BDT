@@ -1,7 +1,18 @@
 import crypto from 'node:crypto';
 
+const configuredSessionSecret = process.env['SESSION_SECRET']?.trim();
+if (
+  process.env['NODE_ENV'] === 'production' &&
+  (!configuredSessionSecret || configuredSessionSecret.length < 32)
+) {
+  console.error(
+    'AVISO DE SEGURANÇA: configure SESSION_SECRET estável com pelo menos 32 caracteres; sem isso, sessões caem a cada reinício.'
+  );
+}
 const SESSION_SECRET =
-  process.env['SESSION_SECRET'] || crypto.randomBytes(32).toString('hex');
+  configuredSessionSecret && configuredSessionSecret.length >= 32
+    ? configuredSessionSecret
+    : crypto.randomBytes(32).toString('hex');
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 

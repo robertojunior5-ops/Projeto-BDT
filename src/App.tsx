@@ -69,9 +69,25 @@ function AppShell() {
   const [passwordInput, setPasswordInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [registrationOpen, setRegistrationOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('inspecao');
 
   const isAuthenticated = Boolean(user);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/bootstrap-status')
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((data) => {
+        if (!cancelled) setRegistrationOpen(Boolean(data?.registrationOpen));
+      })
+      .catch(() => {
+        if (!cancelled) setRegistrationOpen(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const {
     bulletins,
@@ -647,6 +663,7 @@ function AppShell() {
                 >
                   Entrar
                 </button>
+                {registrationOpen && (
                 <button
                   type="button"
                   onClick={() => {
@@ -665,7 +682,13 @@ function AppShell() {
                 >
                   Criar Conta
                 </button>
+                )}
               </div>
+              {!registrationOpen && (
+                <p className="mt-3 text-xs bdt-text-muted">
+                  Cadastro público fechado. Peça a um administrador para criar sua conta.
+                </p>
+              )}
 
               {authError && (
                 <div className="p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200">
@@ -712,10 +735,10 @@ function AppShell() {
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={authMode === 'register' ? 12 : 1}
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="Mínimo 6 caracteres"
+                    placeholder={authMode === 'register' ? 'Mínimo 12 caracteres' : 'Sua senha'}
                     className="w-full px-3 py-2 bdt-input rounded-md"
                   />
                 </div>

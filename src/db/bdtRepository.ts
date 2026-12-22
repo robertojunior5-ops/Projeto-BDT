@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { and, asc, desc, eq, gte, ilike, inArray, lte, ne, sql, type SQL } from 'drizzle-orm';
 import type {
   AccountUser,
@@ -272,7 +273,13 @@ export async function registerUserAccount(input: {
         const countRows = await tx
           .select({ count: sql<number>`count(*)::int` })
           .from(users);
-        assignedRole = (countRows[0]?.count ?? 0) === 0 ? 'admin' : 'motorista';
+        if ((countRows[0]?.count ?? 0) > 0) {
+          throw new DomainError(
+            403,
+            'Cadastro público fechado. Peça a um administrador para criar sua conta.'
+          );
+        }
+        assignedRole = 'admin';
       }
 
       const result = await tx
@@ -289,6 +296,7 @@ export async function registerUserAccount(input: {
       return result[0];
     });
   } catch (error: any) {
+    if (error instanceof DomainError) throw error;
     const code = error?.code ?? error?.cause?.code;
     if (code === '23505') {
       throw new DomainError(409, 'Já existe uma conta cadastrada com este e-mail ou usuário.');
@@ -310,6 +318,28 @@ export async function findUserByEmail(email: string): Promise<UserRow | null> {
     console.error('Database find user failed:', error);
     throw new Error('Erro ao consultar conta no banco de dados.', { cause: error });
   }
+}
+
+export async function countUserAccounts(): Promise<number> {
+  const rows = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(users);
+  return rows[0]?.count ?? 0;
+}
+
+export async function resetUserPasswordByAdmin(
+  targetUserId: number,
+  passwordHash: string
+): Promise<AccountUser> {
+  const updated = await db
+    .update(users)
+    .set({ passwordHash })
+    .where(eq(users.id, targetUserId))
+    .returning();
+  if (!updated[0]) {
+    throw new DomainError(404, 'Conta de usuário não encontrada.');
+  }
+  return toAccountUser(updated[0]);
 }
 
 export async function getUserByIdAndUid(userId: number, uid: string): Promise<UserRow> {
@@ -1507,7 +1537,6 @@ export async function exportFullSystemSnapshotForAdmin(
         uid: u.uid,
         name: u.name,
         email: u.email,
-        passwordHash: u.passwordHash,
         role: normalizeUserRole(u.role),
         active: Boolean(u.active),
         createdAt: u.createdAt ? u.createdAt.toISOString() : new Date().toISOString(),
@@ -1651,10 +1680,7 @@ export async function importFullSystemSnapshotForAdmin(
             userEmailMap.set(normalizedEmail, actor.id);
             usersUpdated += 1;
           } else {
-            const passwordHash =
-              typeof u.passwordHash === 'string' && u.passwordHash.includes(':')
-                ? u.passwordHash
-                : actor.passwordHash;
+            const passwordHash = `reset-required:${randomBytes(32).toString('hex')}`;
             const inserted = await tx
               .insert(users)
               .values({
@@ -1805,10 +1831,7 @@ export async function importFullSystemSnapshotForAdmin(
             existingByUid.get(normalizedUid) ?? existingByEmail.get(normalizedEmail);
 
           if (!existingUser) {
-            const passwordHash =
-              typeof u.passwordHash === 'string' && u.passwordHash.includes(':')
-                ? u.passwordHash
-                : actor.passwordHash;
+            const passwordHash = `reset-required:${randomBytes(32).toString('hex')}`;
             const inserted = await tx
               .insert(users)
               .values({

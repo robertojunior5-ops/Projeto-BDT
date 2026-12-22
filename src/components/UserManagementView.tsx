@@ -19,6 +19,9 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
   const [role, setRole] = useState<UserRole>('motorista');
   const [creating, setCreating] = useState(false);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const [resetUserId, setResetUserId] = useState<number>(0);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resettingPassword, setResettingPassword] = useState(false);
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
@@ -125,6 +128,30 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
     }
   };
 
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetUserId) return;
+    setResettingPassword(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const resp = await authFetch(`/api/users/${resetUserId}/password`, {
+        method: 'PATCH',
+        body: JSON.stringify({ password: resetPassword }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível redefinir a senha.');
+      }
+      setResetPassword('');
+      setFeedback(`Senha de "${data.user?.email || 'usuário'}" redefinida.`);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao redefinir senha.');
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -215,10 +242,10 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
             <input
               type="password"
               required
-              minLength={6}
+              minLength={12}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Mín. 6 caracteres"
+              placeholder="Mín. 12 caracteres"
               className="w-full px-3 py-2 bdt-input rounded-md"
             />
           </div>
@@ -244,6 +271,51 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
             >
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>{creating ? 'Criando...' : 'Criar Conta'}</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="bdt-panel rounded-lg p-4 sm:p-5">
+        <h2 className="text-sm font-semibold mb-4 pb-2 border-b bdt-border">
+          Redefinir Senha de Usuário
+        </h2>
+        <form onSubmit={handleResetPassword} className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div className="md:col-span-5">
+            <label className="block text-xs font-medium bdt-text-secondary mb-1">Conta</label>
+            <select
+              required
+              value={resetUserId || ''}
+              onChange={(e) => setResetUserId(Number(e.target.value))}
+              className="w-full px-3 py-2 bdt-input rounded-md"
+            >
+              <option value="">Selecione a conta...</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.name || acc.email} ({acc.email})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-4">
+            <label className="block text-xs font-medium bdt-text-secondary mb-1">Nova Senha</label>
+            <input
+              type="password"
+              required
+              minLength={12}
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+              placeholder="Mín. 12 caracteres"
+              className="w-full px-3 py-2 bdt-input rounded-md"
+            />
+          </div>
+          <div className="md:col-span-3 flex items-end">
+            <button
+              type="submit"
+              disabled={resettingPassword || !resetUserId}
+              className="w-full bdt-btn-primary px-4 py-2 text-sm font-semibold rounded-md disabled:opacity-60"
+            >
+              {resettingPassword ? 'Redefinindo...' : 'Redefinir Senha'}
             </button>
           </div>
         </form>

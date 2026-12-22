@@ -226,7 +226,6 @@ export interface BackupUserRecord {
   uid: string;
   name: string;
   email: string;
-  passwordHash?: string;
   role: UserRole;
   active: boolean;
   createdAt: string;

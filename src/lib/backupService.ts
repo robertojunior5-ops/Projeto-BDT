@@ -67,7 +67,6 @@ export async function createFullBackupEnvelope(
   assertAdminBackupAccess(user);
 
   const params = new URLSearchParams();
-  if (options?.recordAudit === false) params.set('audit', 'false');
   if (options?.purpose) params.set('purpose', options.purpose);
 
   const resp = await authFetch(`/api/admin/backup/export?${params.toString()}`);
@@ -232,28 +231,33 @@ export async function validatePlainBackupEnvelope(
   };
 
   const actualCounts = computeCollectionCounts(normalizedData);
-
-  if (metadata?.counts) {
-    const c = metadata.counts;
-    if (
-      (typeof c.users === 'number' && c.users !== actualCounts.users) ||
-      (typeof c.bulletins === 'number' && c.bulletins !== actualCounts.bulletins) ||
-      (typeof c.trips === 'number' && c.trips !== actualCounts.trips) ||
-      (typeof c.auditLogs === 'number' && c.auditLogs !== actualCounts.auditLogs)
-    ) {
-      throw new Error(
-        'Falha na validação de integridade: as contagens declaradas nos metadados não conferem com os registros.'
-      );
-    }
+  const declaredCounts = metadata?.counts;
+  if (
+    !declaredCounts ||
+    typeof declaredCounts !== 'object' ||
+    declaredCounts.users !== actualCounts.users ||
+    declaredCounts.bulletins !== actualCounts.bulletins ||
+    declaredCounts.trips !== actualCounts.trips ||
+    declaredCounts.vehicles !== actualCounts.vehicles ||
+    declaredCounts.auditLogs !== actualCounts.auditLogs ||
+    declaredCounts.settings !== actualCounts.settings
+  ) {
+    throw new Error(
+      'Backup recusado: contagens obrigatórias ausentes ou divergentes dos registros.'
+    );
   }
 
-  if (typeof metadata?.checksumSha256 === 'string' && metadata.checksumSha256.length === 64) {
-    const recomputed = await computeSha256Hex(JSON.stringify(normalizedData));
-    if (recomputed !== metadata.checksumSha256) {
-      throw new Error(
-        'Falha de integridade (checksum SHA-256 divergente): o arquivo foi modificado ou está corrompido.'
-      );
-    }
+  if (
+    typeof metadata?.checksumSha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/i.test(metadata.checksumSha256)
+  ) {
+    throw new Error('Backup recusado: checksum SHA-256 obrigatório ausente ou inválido.');
+  }
+  const recomputed = await computeSha256Hex(JSON.stringify(normalizedData));
+  if (recomputed !== metadata.checksumSha256.toLowerCase()) {
+    throw new Error(
+      'Falha de integridade (checksum SHA-256 divergente): o arquivo foi modificado ou está corrompido.'
+    );
   }
 
   return {
@@ -272,10 +276,7 @@ export async function validatePlainBackupEnvelope(
         role: 'admin',
       },
       counts: actualCounts,
-      checksumSha256:
-        typeof metadata?.checksumSha256 === 'string'
-          ? metadata.checksumSha256
-          : await computeSha256Hex(JSON.stringify(normalizedData)),
+      checksumSha256: metadata.checksumSha256.toLowerCase(),
       source: metadata?.source || 'local_file',
       ...(metadata?.cloudBackupType ? { cloudBackupType: metadata.cloudBackupType } : {}),
     },
@@ -318,7 +319,9 @@ export async function executeBackupImport(
 ): Promise<BackupImportResult> {
   assertAdminBackupAccess(user);
 
-  const settingsApplied = applyRestoredSettings(params.envelope.data.settings, params.onSelectTheme);
+  const settingsWillApply = Boolean(
+    params.envelope.data.settings && isValidThemeId(params.envelope.data.settings.themeId)
+  );
 
   const resp = await authFetch('/api/admin/backup/import', {
     method: 'POST',
@@ -326,7 +329,7 @@ export async function executeBackupImport(
       mode: params.mode,
       source: params.source,
       data: params.envelope.data,
-      settingsApplied,
+      settingsApplied: settingsWillApply,
     }),
   });
 
@@ -335,6 +338,7 @@ export async function executeBackupImport(
     throw new Error(data?.error || 'Erro ao aplicar restauração de backup no servidor.');
   }
 
+  applyRestoredSettings(params.envelope.data.settings, params.onSelectTheme);
   return data as BackupImportResult;
 }
 
@@ -344,13 +348,15 @@ export async function recordBackupAudit(
   details: string,
   entityId?: string
 ): Promise<void> {
-  if (!user || user.role !== 'admin') return;
-  try {
-    await authFetch('/api/admin/backup/audit', {
-      method: 'POST',
-      body: JSON.stringify({ action, details, entityId }),
-    });
-  } catch {
-    // Non-fatal if audit endpoint fails transiently during background action
+  if (!user || user.role !== 'admin') {
+    throw new Error('Permissão negada: apenas administradores podem registrar auditoria de backup.');
+  }
+  const resp = await authFetch('/api/admin/backup/audit', {
+    method: 'POST',
+    body: JSON.stringify({ action, details, entityId }),
+  });
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => ({}));
+    throw new Error(data?.error || 'Falha ao registrar a auditoria da operação de backup.');
   }
 }

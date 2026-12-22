@@ -236,18 +236,19 @@ export function BackupSection({
       const safetyEnvelope = await createFullBackupEnvelope(user, {
         source: 'local_file',
         purpose: 'safety',
-        recordAudit: false,
       });
       const safetyFileName = buildBackupFilename(new Date(), 'bdt-backup-seguranca');
       triggerJsonDownload(safetyEnvelope, safetyFileName);
 
       let cloudSafetySaved = false;
+      let cloudSafetyWarning = '';
       if (fbSession) {
         try {
           await saveCloudBackupSnapshot(user, 'manual', { auditPurpose: 'safety' });
           cloudSafetySaved = true;
-        } catch {
-          // Local safety JSON already downloaded; cloud safety is best-effort
+        } catch (err) {
+          cloudSafetyWarning =
+            err instanceof Error ? ` Aviso: backup de segurança na nuvem falhou (${err.message}).` : '';
         }
       }
 
@@ -268,7 +269,7 @@ export function BackupSection({
       setFeedback(
         `${result.message} Backup de segurança do estado anterior salvo automaticamente (${safetyFileName}${
           cloudSafetySaved ? ' e na nuvem Firebase' : ''
-        }).`
+        }).${cloudSafetyWarning}`
       );
     } catch (err) {
       setErrorMsg(

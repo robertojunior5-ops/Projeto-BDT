@@ -1,6 +1,6 @@
 {
   "name": "Boletim Diário de Tráfego",
-  "description": "Sistema de Boletim Diário de Tráfego (BDT) com monitoramento das condições das vias em tempo real, check list de inspeção veicular e registro de deslocamentos.",
+  "description": "Sistema de Boletim Diário de Tráfego (BDT) com check list de inspeção veicular, registro de deslocamentos, gestão de acessos e backup administrativo.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

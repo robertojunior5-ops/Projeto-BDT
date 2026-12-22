@@ -203,8 +203,7 @@ export async function listCloudBackups(
 
 export async function deleteCloudBackupSnapshot(
   appUser: AuthUser | null | undefined,
-  backupId: string,
-  options?: { recordAudit?: boolean }
+  backupId: string
 ): Promise<void> {
   assertAdminBackupAccess(appUser);
   if (!auth.currentUser) {
@@ -236,14 +235,12 @@ export async function deleteCloudBackupSnapshot(
     handleFirestoreError(error, OperationType.DELETE, `${BACKUPS_COLLECTION}/${backupId}`);
   }
 
-  if (options?.recordAudit !== false) {
-    await recordBackupAudit(
+  await recordBackupAudit(
       appUser,
       'delete_cloud_backup',
       `Backup em nuvem "${backupId}" excluído pelo administrador.`,
       backupId
-    );
-  }
+  );
 }
 
 export async function enforceCloudBackupRetention(
@@ -257,7 +254,7 @@ export async function enforceCloudBackupRetention(
   const toDelete = all.filter((r) => r.type === 'automatic' && !keepIds.has(r.id));
 
   for (const oldAuto of toDelete) {
-    await deleteCloudBackupSnapshot(appUser, oldAuto.id, { recordAudit: false });
+    await deleteCloudBackupSnapshot(appUser, oldAuto.id);
   }
   return toDelete.length;
 }
@@ -277,7 +274,6 @@ export async function saveCloudBackupSnapshot(
     source: 'firebase_cloud',
     cloudBackupType: type,
     purpose: options?.auditPurpose || 'cloud',
-    recordAudit: false,
   });
 
   const serialized = JSON.stringify(envelope);

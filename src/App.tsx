@@ -640,7 +640,7 @@ function AppShell() {
                   Acesso ao Sistema BDT
                 </h1>
                 <p className="mt-1.5 text-sm bdt-text-secondary">
-                  Entre com suas credenciais ou crie uma conta para acessar o banco de dados conforme seu nível de permissão.
+                  Entre com suas credenciais para acessar o sistema conforme seu nível de permissão.
                 </p>
               </div>
 

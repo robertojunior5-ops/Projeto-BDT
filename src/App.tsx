@@ -63,16 +63,32 @@ function AppShell() {
   } = useAppTheme();
 
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('resetToken')
+        ? 'reset'
+        : 'login'
+  );
   const [nameInput, setNameInput] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [resetToken, setResetToken] = useState<string>(() =>
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('resetToken') || ''
+      : ''
+  );
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('inspecao');
 
   const isAuthenticated = Boolean(user);
+  const mustChangePassword = Boolean(user?.mustChangePassword);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,7 +115,11 @@ function AppShell() {
     finalizeBulletin,
     deleteBulletin,
     buildNewLocalBulletin,
-  } = useBulletins(isAuthenticated, user?.uid, user?.name || user?.email);
+  } = useBulletins(
+    isAuthenticated && !mustChangePassword,
+    user?.uid,
+    user?.name || user?.email
+  );
 
   const [activeBulletin, setActiveBulletin] = useState<TrafficBulletin>(() =>
     buildNewLocalBulletin()
@@ -137,7 +157,10 @@ function AppShell() {
     addSavedTrip,
     updateSavedTrip,
     deleteSavedTrip,
-  } = useBulletinTrips(isSavedBulletin ? activeBulletin.id : undefined, isAuthenticated);
+  } = useBulletinTrips(
+    isSavedBulletin ? activeBulletin.id : undefined,
+    isAuthenticated && !mustChangePassword
+  );
 
   const activeTrips = isSavedBulletin ? savedTrips : localTrips;
 
@@ -176,6 +199,121 @@ function AppShell() {
       }));
     } catch (err: any) {
       setAuthError(err?.message || 'Falha na autenticação.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const clearResetTokenFromUrl = () => {
+    setResetToken('');
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('resetToken');
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
+
+  const backToLogin = (notice?: string) => {
+    clearResetTokenFromUrl();
+    setAuthMode('login');
+    setAuthError(null);
+    setAuthNotice(notice || null);
+    setPasswordInput('');
+    setNewPasswordInput('');
+    setConfirmPasswordInput('');
+  };
+
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthNotice(null);
+    try {
+      const resp = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailInput.trim() }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      setAuthNotice(
+        data?.message ||
+          'Se a conta existir, sua solicitação foi registrada. Aguarde o administrador ou verifique seu e-mail de recuperação.'
+      );
+    } catch {
+      setAuthNotice(
+        'Se a conta existir, sua solicitação foi registrada. Aguarde o administrador ou verifique seu e-mail de recuperação.'
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthNotice(null);
+    if (newPasswordInput.length < 10 || newPasswordInput.length > 128) {
+      setAuthError('A nova senha deve ter entre 10 e 128 caracteres.');
+      return;
+    }
+    if (newPasswordInput !== confirmPasswordInput) {
+      setAuthError('A confirmação não confere com a nova senha.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const resp = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: resetToken, password: newPasswordInput }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível redefinir a senha.');
+      }
+      backToLogin('Senha redefinida com sucesso. Faça login com a nova senha.');
+    } catch (err: any) {
+      setAuthError(err?.message || 'Não foi possível redefinir a senha.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleForcedPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    if (newPasswordInput.length < 10 || newPasswordInput.length > 128) {
+      setAuthError('A nova senha deve ter entre 10 e 128 caracteres.');
+      return;
+    }
+    if (newPasswordInput !== confirmPasswordInput) {
+      setAuthError('A confirmação não confere com a nova senha.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const resp = await authFetch('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword: currentPasswordInput,
+          newPassword: newPasswordInput,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível trocar a senha.');
+      }
+      if (data?.user) {
+        setUser(data.user as AuthUser);
+      } else {
+        setUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev));
+      }
+      setCurrentPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmPasswordInput('');
+      setAuthNotice(null);
+    } catch (err: any) {
+      setAuthError(err?.message || 'Não foi possível trocar a senha.');
     } finally {
       setAuthBusy(false);
     }
@@ -251,6 +389,10 @@ function AppShell() {
     setAutoBackupNotice(null);
     setIsEditingFinalized(false);
     setAuthError(null);
+    setAuthNotice(null);
+    setCurrentPasswordInput('');
+    setNewPasswordInput('');
+    setConfirmPasswordInput('');
     setActiveTab('inspecao');
   };
 
@@ -637,13 +779,22 @@ function AppShell() {
               <div>
                 <div className="text-xs font-medium bdt-text-muted">IATR Gestão em Frotas</div>
                 <h1 className="mt-1 text-xl font-bold tracking-tight">
-                  Acesso ao Sistema BDT
+                  {authMode === 'forgot'
+                    ? 'Esqueci minha senha'
+                    : authMode === 'reset'
+                    ? 'Criar nova senha'
+                    : 'Acesso ao Sistema BDT'}
                 </h1>
                 <p className="mt-1.5 text-sm bdt-text-secondary">
-                  Entre com suas credenciais para acessar o sistema conforme seu nível de permissão.
+                  {authMode === 'forgot'
+                    ? 'Informe seu e-mail ou usuário. Administradores com e-mail de recuperação recebem um link; os demais usuários aguardam a aprovação do administrador.'
+                    : authMode === 'reset'
+                    ? 'Defina uma nova senha para concluir a recuperação da sua conta.'
+                    : 'Entre com suas credenciais para acessar o sistema conforme seu nível de permissão.'}
                 </p>
               </div>
 
+              {(authMode === 'login' || authMode === 'register') && (
               <div className="grid grid-cols-2 gap-1 p-1 bdt-panel-subtle rounded-md text-xs font-medium">
                 <button
                   type="button"
@@ -684,10 +835,15 @@ function AppShell() {
                 </button>
                 )}
               </div>
-              {!registrationOpen && (
+              )}
+              {!registrationOpen && (authMode === 'login' || authMode === 'register') && (
                 <p className="mt-3 text-xs bdt-text-muted">
                   Cadastro público fechado. Peça a um administrador para criar sua conta.
                 </p>
+              )}
+
+              {authNotice && (
+                <div className="bdt-panel-subtle p-3 rounded-md text-xs">{authNotice}</div>
               )}
 
               {authError && (
@@ -696,6 +852,85 @@ function AppShell() {
                 </div>
               )}
 
+              {authMode === 'forgot' ? (
+                <form onSubmit={handleForgotSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium bdt-text-secondary mb-1">
+                      E-mail ou Usuário
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={3}
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      placeholder="Ex: motorista.01 ou nome@empresa.com.br"
+                      className="w-full px-3 py-2 bdt-input rounded-md"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="w-full bdt-btn-primary inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md disabled:opacity-60 transition-colors"
+                  >
+                    <span>{authBusy ? 'Enviando...' : 'Solicitar recuperação'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => backToLogin()}
+                    className="w-full text-xs font-medium bdt-text-secondary hover:opacity-80 min-h-[44px]"
+                  >
+                    Voltar para o login
+                  </button>
+                </form>
+              ) : authMode === 'reset' ? (
+                <form onSubmit={handleResetSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium bdt-text-secondary mb-1">
+                      Nova senha
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={10}
+                      maxLength={128}
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      placeholder="Mínimo 10 caracteres"
+                      className="w-full px-3 py-2 bdt-input rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium bdt-text-secondary mb-1">
+                      Confirmar nova senha
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={10}
+                      maxLength={128}
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      placeholder="Repita a nova senha"
+                      className="w-full px-3 py-2 bdt-input rounded-md"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="w-full bdt-btn-primary inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md disabled:opacity-60 transition-colors"
+                  >
+                    <span>{authBusy ? 'Salvando...' : 'Redefinir senha'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => backToLogin()}
+                    className="w-full text-xs font-medium bdt-text-secondary hover:opacity-80 min-h-[44px]"
+                  >
+                    Voltar para o login
+                  </button>
+                </form>
+              ) : (
               <form onSubmit={handleAuthSubmit} className="space-y-4">
                 {authMode === 'register' && (
                   <div>
@@ -761,7 +996,23 @@ function AppShell() {
                       : 'Criar Conta e Entrar'}
                   </span>
                 </button>
+
+                {authMode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('forgot');
+                      setAuthError(null);
+                      setAuthNotice(null);
+                      setPasswordInput('');
+                    }}
+                    className="w-full text-xs font-medium bdt-text-secondary hover:opacity-80 min-h-[44px]"
+                  >
+                    Esqueci minha senha
+                  </button>
+                )}
               </form>
+              )}
             </div>
           </main>
         ) : (
@@ -807,6 +1058,89 @@ function AppShell() {
             </div>
 
             {/* Main Content */}
+            {mustChangePassword ? (
+              <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex items-center justify-center">
+                <div className="max-w-md w-full bdt-panel rounded-lg p-5 sm:p-7 space-y-6">
+                  <div>
+                    <div className="text-xs font-medium bdt-text-muted">IATR Gestão em Frotas</div>
+                    <h1 className="mt-1 text-xl font-bold tracking-tight">
+                      Troca de senha obrigatória
+                    </h1>
+                    <p className="mt-1.5 text-sm bdt-text-secondary">
+                      Você entrou com uma senha temporária. Defina uma nova senha para
+                      liberar o acesso ao sistema.
+                    </p>
+                  </div>
+
+                  {authError && (
+                    <div className="p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200">
+                      {authError}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleForcedPasswordChange} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-medium bdt-text-secondary mb-1">
+                        Senha temporária (atual)
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={currentPasswordInput}
+                        onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                        placeholder="Senha temporária recebida"
+                        className="w-full px-3 py-2 bdt-input rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium bdt-text-secondary mb-1">
+                        Nova senha
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={10}
+                        maxLength={128}
+                        value={newPasswordInput}
+                        onChange={(e) => setNewPasswordInput(e.target.value)}
+                        placeholder="Mínimo 10 caracteres"
+                        className="w-full px-3 py-2 bdt-input rounded-md"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium bdt-text-secondary mb-1">
+                        Confirmar nova senha
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={10}
+                        maxLength={128}
+                        value={confirmPasswordInput}
+                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                        placeholder="Repita a nova senha"
+                        className="w-full px-3 py-2 bdt-input rounded-md"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="w-full bdt-btn-primary inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-md disabled:opacity-60 transition-colors"
+                    >
+                      <span>{authBusy ? 'Salvando...' : 'Trocar senha e entrar'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSignOut}
+                      className="w-full text-xs font-medium bdt-text-secondary hover:opacity-80 min-h-[44px]"
+                    >
+                      Sair
+                    </button>
+                  </form>
+                </div>
+              </main>
+            ) : (
+            <>
             <main className="flex-1 max-w-[1280px] w-full mx-auto px-3 sm:px-6 py-5 sm:py-8 pb-24 lg:pb-8">
               {bulletinsError && (
                 <div className="mb-6 p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200 no-print">
@@ -962,6 +1296,8 @@ function AppShell() {
                 })}
               </div>
             </nav>
+            </>
+            )}
           </>
         )}
 

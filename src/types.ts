@@ -12,7 +12,19 @@ export interface AccountUser {
   email: string;
   role: UserRole;
   active: boolean;
+  recoveryEmail?: string;
+  mustChangePassword?: boolean;
   createdAt?: string;
+}
+
+export interface PasswordResetRequestItem {
+  id: number;
+  userId: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  status: string;
+  createdAt: string;
 }
 
 export interface TireRowDef {

@@ -18,8 +18,43 @@ export const users = pgTable('users', {
   passwordHash: text('password_hash').notNull(),
   role: text('role').notNull().default('motorista'),
   active: boolean('active').notNull().default(true),
+  recoveryEmail: text('recovery_email').notNull().default(''),
+  mustChangePassword: boolean('must_change_password').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow(),
 });
+
+export const passwordResetRequests = pgTable(
+  'password_reset_requests',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    status: text('status').notNull().default('pendente'),
+    createdAt: text('created_at').notNull(),
+    resolvedAt: text('resolved_at').notNull().default(''),
+    resolvedByUserId: integer('resolved_by_user_id'),
+  },
+  (table) => [
+    index('idx_password_reset_requests_status').on(table.status, table.createdAt),
+    index('idx_password_reset_requests_user').on(table.userId, table.status),
+  ]
+);
+
+export const passwordResetTokens = pgTable(
+  'password_reset_tokens',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: text('expires_at').notNull(),
+    usedAt: text('used_at').notNull().default(''),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_password_reset_tokens_user').on(table.userId, table.usedAt)]
+);
 
 export const bulletins = pgTable(
   'bulletins',
@@ -139,6 +174,8 @@ export const tripsRelations = relations(trips, ({ one }) => ({
 }));
 
 export type UserRow = typeof users.$inferSelect;
+export type PasswordResetRequestRow = typeof passwordResetRequests.$inferSelect;
+export type PasswordResetTokenRow = typeof passwordResetTokens.$inferSelect;
 export type BulletinRow = typeof bulletins.$inferSelect;
 export type TripRow = typeof trips.$inferSelect;
 export type AuditLogRow = typeof auditLogs.$inferSelect;

@@ -17,6 +17,7 @@ import type {
   DailyVehicleDashboardResponse,
   DailyVehicleGroup,
   DailyVehicleTripEntry,
+  PasswordResetRequestItem,
   UserRole,
   VehiclePerimeterPhotos,
 } from '../types.ts';
@@ -24,6 +25,8 @@ import { db } from './index.ts';
 import {
   auditLogs,
   bulletins,
+  passwordResetRequests,
+  passwordResetTokens,
   trips,
   users,
   type AuditLogRow,
@@ -58,6 +61,8 @@ export function toAccountUser(row: UserRow): AccountUser {
     email: row.email,
     role: normalizeUserRole(row.role),
     active: Boolean(row.active),
+    recoveryEmail: row.recoveryEmail || '',
+    mustChangePassword: Boolean(row.mustChangePassword),
     createdAt: row.createdAt ? row.createdAt.toISOString() : undefined,
   };
 }
@@ -333,7 +338,7 @@ export async function resetUserPasswordByAdmin(
 ): Promise<AccountUser> {
   const updated = await db
     .update(users)
-    .set({ passwordHash })
+    .set({ passwordHash, mustChangePassword: false })
     .where(eq(users.id, targetUserId))
     .returning();
   if (!updated[0]) {
@@ -423,6 +428,330 @@ export async function updateUserAccountByAdmin(
     console.error('Database update user failed:', error);
     throw new Error('Erro ao atualizar conta de usuário.', { cause: error });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Recuperação de senha (esqueci minha senha)
+// ---------------------------------------------------------------------------
+
+let passwordRecoverySchemaPromise: Promise<boolean> | null = null;
+
+/**
+ * Garante as colunas/tabelas de recuperação de senha de forma idempotente,
+ * já que o projeto não usa migrations. Nunca lança: em caso de falha, loga
+ * um erro claro e retorna false para o servidor continuar de pé (as rotas
+ * de recuperação falharão de forma genérica até o schema existir).
+ */
+export function ensurePasswordRecoverySchema(): Promise<boolean> {
+  if (!passwordRecoverySchemaPromise) {
+    passwordRecoverySchemaPromise = (async () => {
+      try {
+        await db.execute(
+          sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_email text NOT NULL DEFAULT ''`
+        );
+        await db.execute(
+          sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false`
+        );
+        await db.execute(sql`
+          CREATE TABLE IF NOT EXISTS password_reset_requests (
+            id serial PRIMARY KEY,
+            user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            status text NOT NULL DEFAULT 'pendente',
+            created_at text NOT NULL,
+            resolved_at text NOT NULL DEFAULT '',
+            resolved_by_user_id integer
+          )
+        `);
+        await db.execute(sql`
+          CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            id serial PRIMARY KEY,
+            user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash text NOT NULL UNIQUE,
+            expires_at text NOT NULL,
+            used_at text NOT NULL DEFAULT '',
+            created_at text NOT NULL
+          )
+        `);
+        await db.execute(
+          sql`CREATE INDEX IF NOT EXISTS idx_password_reset_requests_status ON password_reset_requests (status, created_at)`
+        );
+        await db.execute(
+          sql`CREATE INDEX IF NOT EXISTS idx_password_reset_requests_user ON password_reset_requests (user_id, status)`
+        );
+        await db.execute(
+          sql`CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens (user_id, used_at)`
+        );
+        return true;
+      } catch (error) {
+        console.error(
+          'Falha ao garantir o schema de recuperação de senha (colunas/tabelas). ' +
+            'O servidor continua no ar, mas a recuperação de senha ficará indisponível até isso ser corrigido:',
+          error
+        );
+        // Permite tentar de novo na próxima chamada.
+        passwordRecoverySchemaPromise = null;
+        return false;
+      }
+    })();
+  }
+  return passwordRecoverySchemaPromise;
+}
+
+/** Cria (ou reaproveita) uma solicitação pendente de redefinição para o usuário. */
+export async function createPasswordResetRequest(userId: number): Promise<void> {
+  const existing = await db
+    .select({ id: passwordResetRequests.id })
+    .from(passwordResetRequests)
+    .where(
+      and(
+        eq(passwordResetRequests.userId, userId),
+        eq(passwordResetRequests.status, 'pendente')
+      )
+    )
+    .limit(1);
+  if (existing[0]) return;
+  await db.insert(passwordResetRequests).values({
+    userId,
+    status: 'pendente',
+    createdAt: new Date().toISOString(),
+  });
+}
+
+export async function listPendingPasswordResetRequests(): Promise<PasswordResetRequestItem[]> {
+  const rows = await db
+    .select({
+      id: passwordResetRequests.id,
+      userId: passwordResetRequests.userId,
+      status: passwordResetRequests.status,
+      createdAt: passwordResetRequests.createdAt,
+      name: users.name,
+      email: users.email,
+      role: users.role,
+    })
+    .from(passwordResetRequests)
+    .innerJoin(users, eq(passwordResetRequests.userId, users.id))
+    .where(eq(passwordResetRequests.status, 'pendente'))
+    .orderBy(asc(passwordResetRequests.createdAt));
+  return rows.map((row) => ({
+    id: row.id,
+    userId: row.userId,
+    name: row.name || row.email,
+    email: row.email,
+    role: normalizeUserRole(row.role),
+    status: row.status,
+    createdAt: row.createdAt,
+  }));
+}
+
+async function getPendingResetRequestWithUser(
+  tx: Pick<typeof db, 'select'>,
+  requestId: number
+) {
+  const rows = await tx
+    .select({ request: passwordResetRequests, user: users })
+    .from(passwordResetRequests)
+    .innerJoin(users, eq(passwordResetRequests.userId, users.id))
+    .where(eq(passwordResetRequests.id, requestId))
+    .limit(1);
+  const found = rows[0];
+  if (!found) {
+    throw new DomainError(404, 'Solicitação de redefinição não encontrada.');
+  }
+  if (found.request.status !== 'pendente') {
+    throw new DomainError(409, 'Esta solicitação já foi resolvida.');
+  }
+  return found;
+}
+
+/**
+ * Aprova a solicitação aplicando a senha temporária (já com hash) e forçando
+ * a troca no próximo login. Retorna os dados do usuário atendido.
+ */
+export async function approvePasswordResetRequest(
+  requestId: number,
+  actor: UserRow,
+  temporaryPasswordHash: string
+): Promise<AccountUser> {
+  return db.transaction(async (tx) => {
+    const { user: target } = await getPendingResetRequestWithUser(tx, requestId);
+    const now = new Date().toISOString();
+    const updated = await tx
+      .update(users)
+      .set({ passwordHash: temporaryPasswordHash, mustChangePassword: true })
+      .where(eq(users.id, target.id))
+      .returning();
+    await tx
+      .update(passwordResetRequests)
+      .set({ status: 'aprovada', resolvedAt: now, resolvedByUserId: actor.id })
+      .where(eq(passwordResetRequests.id, requestId));
+    await writeAuditLog(tx, {
+      entityType: 'user',
+      entityId: String(target.id),
+      action: 'approve_password_reset_request',
+      actor,
+      details: `Solicitação de redefinição de senha de ${target.email} aprovada com senha temporária.`,
+      createdAt: now,
+    });
+    return toAccountUser(updated[0]);
+  });
+}
+
+export async function rejectPasswordResetRequest(
+  requestId: number,
+  actor: UserRow
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const { user: target } = await getPendingResetRequestWithUser(tx, requestId);
+    const now = new Date().toISOString();
+    await tx
+      .update(passwordResetRequests)
+      .set({ status: 'recusada', resolvedAt: now, resolvedByUserId: actor.id })
+      .where(eq(passwordResetRequests.id, requestId));
+    await writeAuditLog(tx, {
+      entityType: 'user',
+      entityId: String(target.id),
+      action: 'reject_password_reset_request',
+      actor,
+      details: `Solicitação de redefinição de senha de ${target.email} recusada.`,
+      createdAt: now,
+    });
+  });
+}
+
+/**
+ * Grava um novo token de redefinição (somente o hash) e invalida os
+ * anteriores ainda não usados do mesmo usuário.
+ */
+export async function createPasswordResetToken(
+  userId: number,
+  tokenHash: string,
+  expiresAtIso: string
+): Promise<void> {
+  const now = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(passwordResetTokens)
+      .set({ usedAt: now })
+      .where(
+        and(eq(passwordResetTokens.userId, userId), eq(passwordResetTokens.usedAt, ''))
+      );
+    await tx.insert(passwordResetTokens).values({
+      userId,
+      tokenHash,
+      expiresAt: expiresAtIso,
+      usedAt: '',
+      createdAt: now,
+    });
+  });
+}
+
+/** Invalida um token específico (ex.: quando o e-mail não pôde ser enviado). */
+export async function invalidatePasswordResetToken(tokenHash: string): Promise<void> {
+  await db
+    .update(passwordResetTokens)
+    .set({ usedAt: new Date().toISOString() })
+    .where(
+      and(eq(passwordResetTokens.tokenHash, tokenHash), eq(passwordResetTokens.usedAt, ''))
+    );
+}
+
+/**
+ * Consome o token (pelo hash), troca a senha e invalida os demais tokens.
+ * Qualquer problema com o token gera o mesmo erro genérico.
+ */
+export async function consumePasswordResetToken(
+  tokenHash: string,
+  newPasswordHash: string
+): Promise<void> {
+  const invalid = new DomainError(
+    400,
+    'Link de redefinição inválido ou expirado. Solicite um novo link.'
+  );
+  await db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ token: passwordResetTokens, user: users })
+      .from(passwordResetTokens)
+      .innerJoin(users, eq(passwordResetTokens.userId, users.id))
+      .where(eq(passwordResetTokens.tokenHash, tokenHash))
+      .limit(1);
+    const found = rows[0];
+    const now = new Date();
+    if (
+      !found ||
+      found.token.usedAt ||
+      !found.user.active ||
+      new Date(found.token.expiresAt).getTime() <= now.getTime()
+    ) {
+      throw invalid;
+    }
+    const nowIso = now.toISOString();
+    await tx
+      .update(users)
+      .set({ passwordHash: newPasswordHash, mustChangePassword: false })
+      .where(eq(users.id, found.user.id));
+    await tx
+      .update(passwordResetTokens)
+      .set({ usedAt: nowIso })
+      .where(
+        and(
+          eq(passwordResetTokens.userId, found.user.id),
+          eq(passwordResetTokens.usedAt, '')
+        )
+      );
+    await writeAuditLog(tx, {
+      entityType: 'user',
+      entityId: String(found.user.id),
+      action: 'reset_password_with_token',
+      actor: found.user,
+      details: 'Senha redefinida pelo link de recuperação enviado por e-mail.',
+      createdAt: nowIso,
+    });
+  });
+}
+
+/** Troca a própria senha (usuário autenticado) e limpa a troca obrigatória. */
+export async function changeOwnPassword(
+  user: UserRow,
+  newPasswordHash: string
+): Promise<AccountUser> {
+  return db.transaction(async (tx) => {
+    const updated = await tx
+      .update(users)
+      .set({ passwordHash: newPasswordHash, mustChangePassword: false })
+      .where(eq(users.id, user.id))
+      .returning();
+    await writeAuditLog(tx, {
+      entityType: 'user',
+      entityId: String(user.id),
+      action: 'change_own_password',
+      actor: user,
+      details: 'Usuário trocou a própria senha.',
+    });
+    return toAccountUser(updated[0]);
+  });
+}
+
+export async function updateRecoveryEmail(
+  user: UserRow,
+  recoveryEmail: string
+): Promise<AccountUser> {
+  return db.transaction(async (tx) => {
+    const updated = await tx
+      .update(users)
+      .set({ recoveryEmail })
+      .where(eq(users.id, user.id))
+      .returning();
+    await writeAuditLog(tx, {
+      entityType: 'user',
+      entityId: String(user.id),
+      action: 'update_recovery_email',
+      actor: user,
+      details: recoveryEmail
+        ? 'E-mail de recuperação de senha cadastrado/atualizado.'
+        : 'E-mail de recuperação de senha removido.',
+    });
+    return toAccountUser(updated[0]);
+  });
 }
 
 export async function listBulletinsForUser(user: UserRow) {

@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ShieldCheck, UserCheck, UserPlus, UserX } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Copy, KeyRound, Mail, ShieldCheck, UserCheck, UserPlus, UserX, X } from 'lucide-react';
 import { authFetch, formatRoleLabel } from '../lib/authClient';
-import type { AccountUser, UserRole } from '../types';
+import type { AccountUser, PasswordResetRequestItem, UserRole } from '../types';
 
 interface UserManagementViewProps {
   currentUserId: number;
@@ -23,6 +23,19 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
   const [resetPassword, setResetPassword] = useState('');
   const [resettingPassword, setResettingPassword] = useState(false);
 
+  const [resetRequests, setResetRequests] = useState<PasswordResetRequestItem[]>([]);
+  const [loadingRequests, setLoadingRequests] = useState(true);
+  const [resolvingRequestId, setResolvingRequestId] = useState<number | null>(null);
+  const [temporaryPasswordInfo, setTemporaryPasswordInfo] = useState<{
+    email: string;
+    temporaryPassword: string;
+  } | null>(null);
+  const [copiedTemporaryPassword, setCopiedTemporaryPassword] = useState(false);
+
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [savingRecoveryEmail, setSavingRecoveryEmail] = useState(false);
+  const recoveryEmailTouchedRef = useRef(false);
+
   const loadAccounts = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -43,6 +56,32 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
   useEffect(() => {
     loadAccounts();
   }, [loadAccounts]);
+
+  const loadResetRequests = useCallback(async () => {
+    setLoadingRequests(true);
+    try {
+      const resp = await authFetch('/api/admin/password-reset-requests');
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Erro ao carregar solicitações de redefinição.');
+      }
+      setResetRequests(Array.isArray(data?.requests) ? data.requests : []);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao carregar solicitações de redefinição.');
+    } finally {
+      setLoadingRequests(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadResetRequests();
+  }, [loadResetRequests]);
+
+  useEffect(() => {
+    if (recoveryEmailTouchedRef.current) return;
+    const self = accounts.find((acc) => acc.id === currentUserId);
+    if (self) setRecoveryEmail(self.recoveryEmail || '');
+  }, [accounts, currentUserId]);
 
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -152,6 +191,96 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
     }
   };
 
+  const handleApproveResetRequest = async (request: PasswordResetRequestItem) => {
+    setResolvingRequestId(request.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const resp = await authFetch(
+        `/api/admin/password-reset-requests/${request.id}/approve`,
+        { method: 'POST' }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.temporaryPassword) {
+        throw new Error(data?.error || 'Não foi possível aprovar a solicitação.');
+      }
+      setResetRequests((prev) => prev.filter((r) => r.id !== request.id));
+      setCopiedTemporaryPassword(false);
+      setTemporaryPasswordInfo({
+        email: data.user?.email || request.email,
+        temporaryPassword: data.temporaryPassword as string,
+      });
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao aprovar a solicitação.');
+    } finally {
+      setResolvingRequestId(null);
+    }
+  };
+
+  const handleRejectResetRequest = async (request: PasswordResetRequestItem) => {
+    setResolvingRequestId(request.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const resp = await authFetch(
+        `/api/admin/password-reset-requests/${request.id}/reject`,
+        { method: 'POST' }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível recusar a solicitação.');
+      }
+      setResetRequests((prev) => prev.filter((r) => r.id !== request.id));
+      setFeedback(`Solicitação de "${request.email}" recusada.`);
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao recusar a solicitação.');
+    } finally {
+      setResolvingRequestId(null);
+    }
+  };
+
+  const handleCopyTemporaryPassword = async () => {
+    if (!temporaryPasswordInfo) return;
+    try {
+      await navigator.clipboard.writeText(temporaryPasswordInfo.temporaryPassword);
+      setCopiedTemporaryPassword(true);
+    } catch {
+      setCopiedTemporaryPassword(false);
+    }
+  };
+
+  const handleSaveRecoveryEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingRecoveryEmail(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const resp = await authFetch('/api/auth/recovery-email', {
+        method: 'PATCH',
+        body: JSON.stringify({ recoveryEmail: recoveryEmail.trim() }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível salvar o e-mail de recuperação.');
+      }
+      const saved = (data.user?.recoveryEmail as string) || '';
+      recoveryEmailTouchedRef.current = false;
+      setRecoveryEmail(saved);
+      setAccounts((prev) =>
+        prev.map((u) => (u.id === currentUserId ? { ...u, recoveryEmail: saved } : u))
+      );
+      setFeedback(
+        saved
+          ? 'E-mail de recuperação salvo. Você receberá nele o link para redefinir sua senha de administrador.'
+          : 'E-mail de recuperação removido.'
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Erro ao salvar o e-mail de recuperação.');
+    } finally {
+      setSavingRecoveryEmail(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -201,6 +330,161 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
           {feedback}
         </div>
       )}
+
+      {/* Password Reset Requests */}
+      <section className="bdt-panel rounded-lg p-4 sm:p-5">
+        <h2 className="text-sm font-semibold mb-4 pb-2 border-b bdt-border flex items-center gap-2">
+          <KeyRound className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-soft-text)' }} />
+          <span>Solicitações de Redefinição de Senha</span>
+          {resetRequests.length > 0 && (
+            <span className="text-xs font-medium bdt-text-muted">
+              ({resetRequests.length} pendente{resetRequests.length > 1 ? 's' : ''})
+            </span>
+          )}
+        </h2>
+
+        {temporaryPasswordInfo && (
+          <div className="mb-4 p-4 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 space-y-2">
+            <div className="text-xs font-semibold text-amber-900 dark:text-amber-100">
+              Senha temporária de {temporaryPasswordInfo.email}
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <code className="text-base sm:text-lg font-bold font-mono tracking-wider break-all">
+                {temporaryPasswordInfo.temporaryPassword}
+              </code>
+              <button
+                type="button"
+                onClick={handleCopyTemporaryPassword}
+                className="bdt-btn-secondary inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md min-h-[44px] sm:min-h-0"
+              >
+                {copiedTemporaryPassword ? (
+                  <Check className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Copy className="w-4 h-4 shrink-0" />
+                )}
+                <span>{copiedTemporaryPassword ? 'Copiada' : 'Copiar'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTemporaryPasswordInfo(null)}
+                className="inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-medium rounded-md bdt-text-secondary hover:opacity-80 min-h-[44px] sm:min-h-0"
+              >
+                <X className="w-4 h-4 shrink-0" />
+                <span>Fechar</span>
+              </button>
+            </div>
+            <p className="text-xs text-amber-900 dark:text-amber-100">
+              Repasse esta senha ao usuário por um canal seguro. Ela é exibida uma única
+              vez e o usuário será obrigado a trocá-la no primeiro login.
+            </p>
+          </div>
+        )}
+
+        {loadingRequests ? (
+          <p className="text-xs bdt-text-muted">Carregando solicitações...</p>
+        ) : resetRequests.length === 0 ? (
+          <p className="text-xs bdt-text-muted">
+            Nenhuma solicitação pendente. Quando um usuário usar “Esqueci minha senha” na
+            tela de login, o pedido aparece aqui.
+          </p>
+        ) : (
+          <ul className="divide-y bdt-border">
+            {resetRequests.map((request) => (
+              <li
+                key={request.id}
+                className="py-3 flex flex-col sm:flex-row sm:items-center gap-3"
+              >
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-semibold">
+                    {request.name}{' '}
+                    <span className="font-normal bdt-text-muted">
+                      ({formatRoleLabel(request.role)})
+                    </span>
+                  </div>
+                  <div className="font-mono text-xs bdt-text-muted break-all">
+                    {request.email}
+                  </div>
+                  <div className="text-xs bdt-text-muted">
+                    Solicitado em{' '}
+                    {new Date(request.createdAt).toLocaleString('pt-BR', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={resolvingRequestId === request.id}
+                    onClick={() => handleApproveResetRequest(request)}
+                    className="bdt-btn-primary inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md disabled:opacity-60 min-h-[44px] sm:min-h-0"
+                  >
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>
+                      {resolvingRequestId === request.id
+                        ? 'Aprovando...'
+                        : 'Aprovar e gerar senha temporária'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resolvingRequestId === request.id}
+                    onClick={() => handleRejectResetRequest(request)}
+                    className="bdt-btn-secondary inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md disabled:opacity-60 min-h-[44px] sm:min-h-0"
+                  >
+                    <X className="w-4 h-4 shrink-0" />
+                    <span>Recusar</span>
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Admin Recovery Email */}
+      <section className="bdt-panel rounded-lg p-4 sm:p-5">
+        <h2 className="text-sm font-semibold mb-2 pb-2 border-b bdt-border flex items-center gap-2">
+          <Mail className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-soft-text)' }} />
+          <span>Meu E-mail de Recuperação (Administrador)</span>
+        </h2>
+        <p className="text-xs bdt-text-secondary leading-relaxed mb-4">
+          Se você esquecer sua senha de administrador, o link de redefinição (válido por
+          30 minutos) será enviado para este e-mail. Deixe vazio e salve para remover.
+        </p>
+        <form
+          onSubmit={handleSaveRecoveryEmail}
+          className="grid grid-cols-1 md:grid-cols-12 gap-3"
+        >
+          <div className="md:col-span-9">
+            <label className="block text-xs font-medium bdt-text-secondary mb-1">
+              E-mail de recuperação
+            </label>
+            <input
+              type="email"
+              value={recoveryEmail}
+              onChange={(e) => {
+                recoveryEmailTouchedRef.current = true;
+                setRecoveryEmail(e.target.value);
+              }}
+              placeholder="Ex: seu-email@gmail.com"
+              className="w-full px-3 py-2 bdt-input rounded-md"
+            />
+          </div>
+          <div className="md:col-span-3 flex items-end">
+            <button
+              type="submit"
+              disabled={savingRecoveryEmail}
+              className="w-full bdt-btn-primary px-4 py-2 text-sm font-semibold rounded-md disabled:opacity-60"
+            >
+              {savingRecoveryEmail ? 'Salvando...' : 'Salvar E-mail'}
+            </button>
+          </div>
+        </form>
+      </section>
 
       {/* Create New Account Form */}
       <section className="bdt-panel rounded-lg p-4 sm:p-5">

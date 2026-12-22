@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -10,7 +11,17 @@ import {
 } from './src/lib/auth-tokens.ts';
 import {
   DomainError,
+  approvePasswordResetRequest,
+  changeOwnPassword,
+  consumePasswordResetToken,
   createBulletinWithTrips,
+  createPasswordResetRequest,
+  createPasswordResetToken,
+  ensurePasswordRecoverySchema,
+  invalidatePasswordResetToken,
+  listPendingPasswordResetRequests,
+  rejectPasswordResetRequest,
+  updateRecoveryEmail,
   countUserAccounts,
   createTripForUser,
   deleteBulletinForUser,
@@ -369,6 +380,259 @@ app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     handleRouteError(res, err, 'Erro ao validar sessão.');
   }
 });
+
+// ---------------------------------------------------------------------------
+// Recuperação de senha (esqueci minha senha)
+// ---------------------------------------------------------------------------
+
+const EMAIL_FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function isValidEmailFormat(value: string): boolean {
+  return value.length <= 254 && EMAIL_FORMAT.test(value);
+}
+
+function hashResetToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+/** Senha temporária legível (sem caracteres ambíguos), ex.: K7MP-4XQD-9RTA. */
+function generateTemporaryPassword(): string {
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const pick = () => alphabet[crypto.randomInt(alphabet.length)];
+  const group = () => Array.from({ length: 4 }, pick).join('');
+  return `${group()}-${group()}-${group()}`;
+}
+
+async function sendPasswordResetEmail(
+  req: express.Request,
+  toEmail: string,
+  token: string
+): Promise<void> {
+  const apiKey = process.env.BREVO_API_KEY?.trim();
+  const senderEmail = process.env.BREVO_SENDER_EMAIL?.trim();
+  if (!apiKey || !senderEmail) {
+    throw new Error(
+      'Envio de e-mail de recuperação não configurado: defina BREVO_API_KEY e BREVO_SENDER_EMAIL nos segredos do ambiente.'
+    );
+  }
+  const appUrl = (process.env.APP_URL?.trim() || `${req.protocol}://${req.get('host')}`).replace(
+    /\/+$/,
+    ''
+  );
+  const resetLink = `${appUrl}/?resetToken=${encodeURIComponent(token)}`;
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      sender: { name: 'Boletim Diário de Tráfego', email: senderEmail },
+      to: [{ email: toEmail }],
+      subject: 'Redefinição de senha — Boletim Diário de Tráfego',
+      textContent:
+        'Recebemos uma solicitação para redefinir a senha da sua conta de administrador no Boletim Diário de Tráfego.\n\n' +
+        `Para criar uma nova senha, acesse o link abaixo (válido por 30 minutos e de uso único):\n${resetLink}\n\n` +
+        'Se você não solicitou esta redefinição, ignore este e-mail; sua senha atual continua válida.',
+      htmlContent:
+        '<p>Recebemos uma solicitação para redefinir a senha da sua conta de administrador no <strong>Boletim Diário de Tráfego</strong>.</p>' +
+        `<p><a href="${resetLink}">Clique aqui para criar uma nova senha</a> (link válido por 30 minutos e de uso único).</p>` +
+        '<p>Se você não solicitou esta redefinição, ignore este e-mail; sua senha atual continua válida.</p>',
+    }),
+  });
+  if (!response.ok) {
+    // Não loga corpo da resposta nem o link/token.
+    throw new Error(`Brevo recusou o envio do e-mail de recuperação (HTTP ${response.status}).`);
+  }
+}
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  // Resposta sempre genérica: nunca revela se a conta existe ou qual caminho
+  // foi usado (e-mail para admin ou solicitação ao administrador).
+  const genericResponse = {
+    ok: true,
+    message:
+      'Se a conta existir, sua solicitação foi registrada. Administradores com e-mail de recuperação recebem um link por e-mail; os demais usuários devem aguardar o administrador aprovar a solicitação e repassar uma senha temporária.',
+  };
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const email = sanitizeText(body.email, 150).toLowerCase();
+    if (
+      !rateLimit(clientRateKey(req, 'forgot-password', email), 5, 60 * 60 * 1000) ||
+      !rateLimit(clientRateKey(req, 'forgot-password-ip'), 20, 60 * 60 * 1000)
+    ) {
+      // Mesmo no limite, mantém a resposta genérica para não vazar informação.
+      res.json(genericResponse);
+      return;
+    }
+    if (email.length >= 3) {
+      await ensurePasswordRecoverySchema();
+      const found = await findUserByEmail(email);
+      if (found && found.active) {
+        const isAdmin = normalizeUserRole(found.role) === 'admin';
+        const recoveryEmail = (found.recoveryEmail || '').trim().toLowerCase();
+        if (isAdmin && isValidEmailFormat(recoveryEmail)) {
+          const token = crypto.randomBytes(32).toString('base64url');
+          const tokenHash = hashResetToken(token);
+          const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+          await createPasswordResetToken(found.id, tokenHash, expiresAt);
+          try {
+            await sendPasswordResetEmail(req, recoveryEmail, token);
+          } catch (mailError) {
+            console.error(
+              'Falha ao enviar e-mail de recuperação de senha do administrador; registrando solicitação pendente como alternativa:',
+              mailError instanceof Error ? mailError.message : mailError
+            );
+            await invalidatePasswordResetToken(tokenHash).catch(() => undefined);
+            await createPasswordResetRequest(found.id);
+          }
+        } else {
+          await createPasswordResetRequest(found.id);
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Erro ao processar solicitação de recuperação de senha:', err);
+  }
+  res.json(genericResponse);
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!rateLimit(clientRateKey(req, 'reset-password'), 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Muitas tentativas. Aguarde 15 minutos e tente novamente.' });
+      return;
+    }
+    if (password.length < 10 || password.length > 128) {
+      res.status(400).json({ error: 'A senha deve ter entre 10 e 128 caracteres.' });
+      return;
+    }
+    if (!token) {
+      res.status(400).json({
+        error: 'Link de redefinição inválido ou expirado. Solicite um novo link.',
+      });
+      return;
+    }
+    await ensurePasswordRecoverySchema();
+    await consumePasswordResetToken(hashResetToken(token), await hashPassword(password));
+    res.json({ ok: true, message: 'Senha redefinida com sucesso. Faça login com a nova senha.' });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao redefinir a senha.');
+  }
+});
+
+app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await getUserByIdAndUid(req.user!.userId, req.user!.uid);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const currentPassword =
+      typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (!rateLimit(clientRateKey(req, 'change-password', dbUser.email), 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Muitas tentativas. Aguarde 15 minutos e tente novamente.' });
+      return;
+    }
+    if (newPassword.length < 10 || newPassword.length > 128) {
+      res.status(400).json({ error: 'A nova senha deve ter entre 10 e 128 caracteres.' });
+      return;
+    }
+    if (!(await verifyPassword(currentPassword, dbUser.passwordHash))) {
+      res.status(401).json({ error: 'Senha atual incorreta.' });
+      return;
+    }
+    if (newPassword === currentPassword) {
+      res.status(400).json({ error: 'A nova senha deve ser diferente da senha atual.' });
+      return;
+    }
+    await ensurePasswordRecoverySchema();
+    const updated = await changeOwnPassword(dbUser, await hashPassword(newPassword));
+    res.json({ ok: true, user: updated });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao trocar a senha.');
+  }
+});
+
+app.patch('/api/auth/recovery-email', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await requireAdminUser(req);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const recoveryEmail = sanitizeText(body.recoveryEmail, 254).toLowerCase();
+    if (recoveryEmail && !isValidEmailFormat(recoveryEmail)) {
+      res.status(400).json({ error: 'Informe um e-mail de recuperação válido ou deixe vazio para remover.' });
+      return;
+    }
+    await ensurePasswordRecoverySchema();
+    const updated = await updateRecoveryEmail(dbUser, recoveryEmail);
+    res.json({ ok: true, user: updated });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao salvar o e-mail de recuperação.');
+  }
+});
+
+app.get(
+  '/api/admin/password-reset-requests',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      await requireAdminUser(req);
+      await ensurePasswordRecoverySchema();
+      const requests = await listPendingPasswordResetRequests();
+      res.json({ requests });
+    } catch (err) {
+      handleRouteError(res, err, 'Erro ao listar solicitações de redefinição de senha.');
+    }
+  }
+);
+
+app.post(
+  '/api/admin/password-reset-requests/:id/approve',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const actor = await requireAdminUser(req);
+      const requestId = Number(req.params.id);
+      if (!Number.isInteger(requestId) || requestId <= 0) {
+        res.status(400).json({ error: 'Identificador de solicitação inválido.' });
+        return;
+      }
+      await ensurePasswordRecoverySchema();
+      const temporaryPassword = generateTemporaryPassword();
+      const user = await approvePasswordResetRequest(
+        requestId,
+        actor,
+        await hashPassword(temporaryPassword)
+      );
+      // A senha temporária é retornada uma única vez, só nesta resposta.
+      res.json({ ok: true, user, temporaryPassword });
+    } catch (err) {
+      handleRouteError(res, err, 'Erro ao aprovar a solicitação de redefinição de senha.');
+    }
+  }
+);
+
+app.post(
+  '/api/admin/password-reset-requests/:id/reject',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const actor = await requireAdminUser(req);
+      const requestId = Number(req.params.id);
+      if (!Number.isInteger(requestId) || requestId <= 0) {
+        res.status(400).json({ error: 'Identificador de solicitação inválido.' });
+        return;
+      }
+      await ensurePasswordRecoverySchema();
+      await rejectPasswordResetRequest(requestId, actor);
+      res.json({ ok: true });
+    } catch (err) {
+      handleRouteError(res, err, 'Erro ao recusar a solicitação de redefinição de senha.');
+    }
+  }
+);
 
 app.get('/api/users', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -772,6 +1036,9 @@ app.use('/api', (_req, res) => {
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
+
+  // Idempotente e sem derrubar o servidor em caso de falha (loga o erro).
+  await ensurePasswordRecoverySchema();
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

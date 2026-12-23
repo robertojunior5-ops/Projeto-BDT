@@ -471,7 +471,17 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       const found = await findUserByEmail(email);
       if (found && found.active) {
         const isAdmin = normalizeUserRole(found.role) === 'admin';
-        const recoveryEmail = (found.recoveryEmail || '').trim().toLowerCase();
+        // Admin sem e-mail de recuperação cadastrado usa o e-mail definido na
+        // configuração do servidor (ADMIN_RECOVERY_EMAIL), se houver. Isso evita
+        // o beco sem saída de não conseguir logar para cadastrar o e-mail.
+        const configuredRecoveryEmail = (process.env.ADMIN_RECOVERY_EMAIL || '')
+          .trim()
+          .toLowerCase();
+        const recoveryEmail =
+          (found.recoveryEmail || '').trim().toLowerCase() ||
+          (isAdmin && isValidEmailFormat(configuredRecoveryEmail)
+            ? configuredRecoveryEmail
+            : '');
         if (isAdmin && isValidEmailFormat(recoveryEmail)) {
           const token = crypto.randomBytes(32).toString('base64url');
           const tokenHash = hashResetToken(token);

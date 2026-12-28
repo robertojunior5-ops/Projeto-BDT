@@ -44,9 +44,11 @@ import {
 
 export class DomainError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  details?: Record<string, unknown>;
+  constructor(status: number, message: string, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -434,6 +436,94 @@ export async function updateUserAccountByAdmin(
     if (error instanceof DomainError) throw error;
     console.error('Database update user failed:', error);
     throw new Error('Erro ao atualizar conta de usuário.', { cause: error });
+  }
+}
+
+/**
+ * Exclui uma conta de usuário (somente admin, verificado na rota).
+ *
+ * Proteções:
+ * - ninguém exclui a própria conta;
+ * - o último administrador ativo não pode ser excluído;
+ * - bulletins.user_id tem ON DELETE CASCADE, então excluir um usuário apaga
+ *   os boletins (e os deslocamentos) dele: se houver boletins, a exclusão só
+ *   acontece com confirmDeleteBulletins=true; sem isso, retorna 409 com
+ *   bulletinCount para a interface pedir uma confirmação explícita.
+ *
+ * A auditoria é gravada na mesma transação, antes da exclusão; audit_logs
+ * não tem FK para users, então o registro sobrevive à conta excluída.
+ * Solicitações/tokens de recuperação somem por cascade.
+ */
+export async function deleteUserAccountByAdmin(
+  targetUserId: number,
+  actor: UserRow,
+  confirmDeleteBulletins: boolean
+): Promise<{ user: AccountUser; bulletinCount: number }> {
+  try {
+    return await db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(users)
+        .where(eq(users.id, targetUserId))
+        .limit(1)
+        .for('update');
+      const target = rows[0];
+      if (!target) {
+        throw new DomainError(404, 'Conta de usuário não encontrada.');
+      }
+      if (target.id === actor.id) {
+        throw new DomainError(400, 'Você não pode excluir a sua própria conta.');
+      }
+
+      const targetRole = normalizeUserRole(target.role);
+      if (targetRole === 'admin' && target.active) {
+        const otherAdmins = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(users)
+          .where(
+            and(eq(users.role, 'admin'), eq(users.active, true), ne(users.id, targetUserId))
+          );
+        if ((otherAdmins[0]?.count ?? 0) === 0) {
+          throw new DomainError(
+            409,
+            'O sistema precisa manter pelo menos um administrador ativo. ' +
+              'Promova outra conta a administrador antes de excluir esta.'
+          );
+        }
+      }
+
+      const bulletinRows = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(bulletins)
+        .where(eq(bulletins.userId, targetUserId));
+      const bulletinCount = bulletinRows[0]?.count ?? 0;
+      if (bulletinCount > 0 && !confirmDeleteBulletins) {
+        throw new DomainError(
+          409,
+          `Esta conta possui ${bulletinCount} boletim(ns) que serão apagados junto com ela. ` +
+            'Confirme a exclusão dos boletins para continuar.',
+          { bulletinCount }
+        );
+      }
+
+      await writeAuditLog(tx, {
+        entityType: 'user',
+        entityId: String(target.id),
+        action: 'delete_user',
+        actor,
+        details:
+          `Conta excluída: ${target.name || target.email} (login ${target.email}, ` +
+          `papel ${targetRole}). Boletins apagados junto: ${bulletinCount}.`,
+      });
+
+      await tx.delete(users).where(eq(users.id, targetUserId));
+
+      return { user: toAccountUser(target), bulletinCount };
+    });
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    console.error('Database delete user failed:', error);
+    throw new Error('Erro ao excluir conta de usuário.', { cause: error });
   }
 }
 

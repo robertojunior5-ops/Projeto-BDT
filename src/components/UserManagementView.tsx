@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, KeyRound, Mail, ShieldCheck, UserCheck, UserPlus, UserX, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  KeyRound,
+  Mail,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  UserX,
+  X,
+} from 'lucide-react';
 import { authFetch, formatRoleLabel } from '../lib/authClient';
 import type { AccountUser, PasswordResetRequestItem, UserRole } from '../types';
 
@@ -35,6 +47,11 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
   const [recoveryEmail, setRecoveryEmail] = useState('');
   const [savingRecoveryEmail, setSavingRecoveryEmail] = useState(false);
   const recoveryEmailTouchedRef = useRef(false);
+
+  const [deleteTarget, setDeleteTarget] = useState<AccountUser | null>(null);
+  const [deleteBulletinCount, setDeleteBulletinCount] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
@@ -164,6 +181,72 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
       setError(err?.message || 'Erro ao atualizar status da conta.');
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const openDeleteConfirmation = (account: AccountUser) => {
+    setDeleteTarget(account);
+    setDeleteBulletinCount(null);
+    setDeleteError(null);
+    setError(null);
+    setFeedback(null);
+  };
+
+  const closeDeleteConfirmation = () => {
+    if (deleting) return;
+    setDeleteTarget(null);
+    setDeleteBulletinCount(null);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const resp = await authFetch(`/api/users/${deleteTarget.id}`, {
+        method: 'DELETE',
+        body: JSON.stringify({
+          confirmDeleteBulletins: deleteBulletinCount !== null,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.status === 409 && typeof data?.bulletinCount === 'number') {
+        // A conta tem boletins: exige uma segunda confirmação explícita.
+        setDeleteBulletinCount(data.bulletinCount);
+        return;
+      }
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível excluir a conta.');
+      }
+      const deletedEmail = deleteTarget.email;
+      const deletedBulletins =
+        typeof data?.bulletinCount === 'number' ? data.bulletinCount : 0;
+      setAccounts((prev) => prev.filter((u) => u.id !== deleteTarget.id));
+      setResetRequests((prev) => prev.filter((r) => r.email !== deletedEmail));
+      if (resetUserId === deleteTarget.id) setResetUserId(0);
+      setDeleteTarget(null);
+      setDeleteBulletinCount(null);
+      setFeedback(
+        deletedBulletins > 0
+          ? `Conta "${deletedEmail}" excluída, junto com ${deletedBulletins} boletim(ns).`
+          : `Conta "${deletedEmail}" excluída.`
+      );
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Erro ao excluir a conta.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleDeactivateInsteadOfDelete = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setDeleteTarget(null);
+    setDeleteBulletinCount(null);
+    setDeleteError(null);
+    if (target.active) {
+      await handleToggleActive(target);
     }
   };
 
@@ -679,7 +762,27 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
                         )}
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      disabled={isSelf || isBusy}
+                      title={
+                        isSelf
+                          ? 'Você não pode excluir a sua própria conta.'
+                          : `Excluir a conta ${acc.email}`
+                      }
+                      onClick={() => openDeleteConfirmation(acc)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] text-xs font-medium rounded-md border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Excluir</span>
+                    </button>
                   </div>
+                  {isSelf && (
+                    <p className="text-xs bdt-text-muted">
+                      Você não pode excluir a sua própria conta.
+                    </p>
+                  )}
                 </div>
               );
             })
@@ -771,6 +874,20 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
                             )}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          disabled={isSelf || isBusy}
+                          title={
+                            isSelf
+                              ? 'Você não pode excluir a sua própria conta.'
+                              : `Excluir a conta ${acc.email}`
+                          }
+                          onClick={() => openDeleteConfirmation(acc)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 ml-2 text-xs font-medium rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Excluir</span>
+                        </button>
                       </td>
                     </tr>
                   );
@@ -780,6 +897,103 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
           </table>
         </div>
       </section>
+
+      {/* Delete account confirmation */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Excluir conta ${deleteTarget.email}`}
+          onClick={closeDeleteConfirmation}
+        >
+          <div
+            className="bdt-panel rounded-lg w-full max-w-md p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-6 h-6 shrink-0 text-red-600 dark:text-red-400" />
+              <div className="min-w-0">
+                <h2 className="text-base font-bold">Excluir conta</h2>
+                <p className="text-sm bdt-text-secondary mt-1">
+                  Você está prestes a excluir a conta de{' '}
+                  <strong>{deleteTarget.name || deleteTarget.email}</strong> (
+                  <span className="font-mono">{deleteTarget.email}</span>,{' '}
+                  {formatRoleLabel(deleteTarget.role)}).
+                </p>
+              </div>
+            </div>
+
+            {deleteBulletinCount !== null ? (
+              <div className="p-3 rounded-md border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-xs text-red-800 dark:text-red-200 space-y-2">
+                <p>
+                  <strong>
+                    Esta conta possui {deleteBulletinCount} boletim(ns), que serão
+                    apagados junto com ela
+                  </strong>{' '}
+                  — incluindo deslocamentos, fotos e assinaturas. Essa ação é
+                  irreversível e não há como recuperar os boletins depois.
+                </p>
+                <p>
+                  Se a intenção é só impedir o acesso mantendo o histórico,{' '}
+                  <strong>desative a conta</strong> em vez de excluir.
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs bdt-text-secondary leading-relaxed">
+                A exclusão é <strong>irreversível</strong>: a conta perde o acesso
+                imediatamente e não pode ser recuperada. Se a conta tiver boletins,
+                eles também serão apagados — nesse caso pediremos uma confirmação
+                adicional antes de excluir. Para apenas bloquear o acesso mantendo o
+                histórico, prefira <strong>desativar</strong> a conta.
+              </p>
+            )}
+
+            {deleteError && (
+              <div className="p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-md text-xs text-red-800 dark:text-red-200">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2 sm:justify-end">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={closeDeleteConfirmation}
+                className="bdt-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium rounded-md disabled:opacity-60 min-h-[44px] sm:min-h-0"
+              >
+                <span>Cancelar</span>
+              </button>
+              {deleteBulletinCount !== null && deleteTarget.active && (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleDeactivateInsteadOfDelete}
+                  className="bdt-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium rounded-md disabled:opacity-60 min-h-[44px] sm:min-h-0"
+                >
+                  <UserX className="w-4 h-4 shrink-0" />
+                  <span>Desativar em vez de excluir</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold rounded-md bg-red-700 text-white hover:bg-red-800 disabled:opacity-60 min-h-[44px] sm:min-h-0"
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {deleting
+                    ? 'Excluindo...'
+                    : deleteBulletinCount !== null
+                      ? `Excluir conta e ${deleteBulletinCount} boletim(ns)`
+                      : 'Excluir conta'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

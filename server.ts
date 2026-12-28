@@ -32,6 +32,7 @@ import {
   countUserAccounts,
   createTripForUser,
   deleteBulletinForUser,
+  deleteUserAccountByAdmin,
   deleteTripForUser,
   exportFullSystemSnapshotForAdmin,
   finalizeBulletinForUser,
@@ -251,7 +252,7 @@ function buildTripPayload(body: Record<string, any>, fallbackOrder = 0): Sanitiz
 
 function handleRouteError(res: express.Response, err: unknown, fallbackMessage: string) {
   if (err instanceof DomainError) {
-    res.status(err.status).json({ error: err.message });
+    res.status(err.status).json({ error: err.message, ...(err.details ?? {}) });
     return;
   }
   console.error(fallbackMessage, err);
@@ -763,6 +764,23 @@ app.patch('/api/users/:id/password', requireAuth, async (req: AuthRequest, res) 
     res.json({ user: updated });
   } catch (err) {
     handleRouteError(res, err, 'Erro ao redefinir a senha do usuário.');
+  }
+});
+
+app.delete('/api/users/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const actor = await requireAdminUser(req);
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      res.status(400).json({ error: 'Identificador de usuário inválido.' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const confirmDeleteBulletins = body.confirmDeleteBulletins === true;
+    const result = await deleteUserAccountByAdmin(targetId, actor, confirmDeleteBulletins);
+    res.json({ ok: true, user: result.user, bulletinCount: result.bulletinCount });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao excluir conta de usuário.');
   }
 });
 

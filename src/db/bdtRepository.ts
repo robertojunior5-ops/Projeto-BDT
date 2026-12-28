@@ -22,13 +22,18 @@ import type {
   UserRole,
   VehiclePerimeterPhotos,
 } from '../types.ts';
-import { db, executeDdl, hasAdminDbCredentials } from './index.ts';
+import {
+  db,
+  executeDdl,
+  hasAdminDbCredentials,
+  queryRuntime,
+  withRuntimeTransaction,
+} from './index.ts';
 import {
   auditLogs,
   bulletins,
   passwordResetRequests,
   passwordResetTokens,
-  systemBackups,
   trips,
   users,
   type AuditLogRow,
@@ -446,7 +451,20 @@ let passwordRecoverySchemaPromise: Promise<boolean> | null = null;
  * GRANT pode falhar sem que isso signifique falta de acesso. Sem credenciais
  * administrativas, nada a conceder (o runtime criou os próprios objetos).
  */
-async function grantRuntimeAccess(tables: string[], sequences: string[]): Promise<void> {
+/** Código SQLSTATE de um erro do pg (ex.: '42501' = insufficient_privilege). */
+function pgErrorCode(error: unknown): string | undefined {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
+async function grantRuntimeAccess(
+  tables: string[],
+  sequences: string[],
+  schemas: string[] = []
+): Promise<void> {
   if (!hasAdminDbCredentials()) return;
   const runtimeUser = process.env['SQL_USER']?.trim() || '';
   if (!runtimeUser || runtimeUser === process.env['SQL_ADMIN_USER']?.trim()) return;
@@ -458,6 +476,7 @@ async function grantRuntimeAccess(tables: string[], sequences: string[]): Promis
     return;
   }
   const statements = [
+    ...schemas.map((schema) => `GRANT USAGE ON SCHEMA ${schema} TO "${runtimeUser}"`),
     ...tables.map(
       (table) => `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ${table} TO "${runtimeUser}"`
     ),
@@ -488,6 +507,34 @@ async function grantRuntimeAccess(tables: string[], sequences: string[]): Promis
  * servidor continuar de pé (as rotas de recuperação falharão de forma
  * genérica até o schema existir).
  */
+/**
+ * Lista os objetos de recuperação de senha que ainda não existem (colunas de
+ * users e tabelas password_reset_* no schema public), via information_schema
+ * pela conexão de runtime. Lança se a própria verificação falhar.
+ */
+async function findMissingPasswordRecoveryObjects(): Promise<string[]> {
+  const columnRows = await queryRuntime<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'users'
+        AND column_name IN ('recovery_email', 'must_change_password')`
+  );
+  const tableRows = await queryRuntime<{ table_name: string }>(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN ('password_reset_requests', 'password_reset_tokens')`
+  );
+  const present = new Set([
+    ...columnRows.map((row) => `users.${row.column_name}`),
+    ...tableRows.map((row) => row.table_name),
+  ]);
+  return [
+    'users.recovery_email',
+    'users.must_change_password',
+    'password_reset_requests',
+    'password_reset_tokens',
+  ].filter((name) => !present.has(name));
+}
+
 export function ensurePasswordRecoverySchema(): Promise<boolean> {
   if (!passwordRecoverySchemaPromise) {
     passwordRecoverySchemaPromise = (async () => {
@@ -521,6 +568,24 @@ export function ensurePasswordRecoverySchema(): Promise<boolean> {
         );
         return true;
       } catch (error) {
+        // Sem permissão de DDL (42501), mas com colunas/tabelas já criadas
+        // (caso de produção, onde o fluxo já funciona), não há o que
+        // corrigir: sucesso silencioso, sem log de erro a cada subida.
+        if (pgErrorCode(error) === '42501') {
+          const missing = await findMissingPasswordRecoveryObjects().catch(() => null);
+          if (missing !== null && missing.length === 0) {
+            return true;
+          }
+          if (missing !== null && missing.length > 0) {
+            console.error(
+              'Schema de recuperação de senha incompleto e sem permissão de DDL (42501) ' +
+                `para criar o que falta: ${missing.join(', ')}. ` +
+                'O servidor continua no ar, mas a recuperação de senha ficará indisponível até isso ser corrigido.'
+            );
+            passwordRecoverySchemaPromise = null;
+            return false;
+          }
+        }
         console.error(
           'Falha ao garantir o schema de recuperação de senha (colunas/tabelas). ' +
             'O servidor continua no ar, mas a recuperação de senha ficará indisponível até isso ser corrigido:',
@@ -2502,32 +2567,123 @@ export async function importFullSystemSnapshotForAdmin(
 // ---------------------------------------------------------------------------
 // Backup automático do servidor (tabela system_backups, payload criptografado)
 // ---------------------------------------------------------------------------
+//
+// A tabela vive em public.system_backups quando há permissão de CREATE no
+// schema public. Em produção (Postgres 18, public pertencente a
+// pg_database_owner) nem o usuário de runtime nem o administrativo têm esse
+// CREATE (42501), então o fallback cria um schema próprio, bdt_backups, e a
+// tabela como bdt_backups.system_backups. Qual das duas existe é descoberto
+// uma vez (to_regclass) e cacheado; todas as operações usam SQL cru
+// parametrizado com o nome qualificado vindo desta lista fechada — nunca de
+// entrada do usuário.
+
+const SYSTEM_BACKUP_TABLES = ['public.system_backups', 'bdt_backups.system_backups'] as const;
+type SystemBackupTable = (typeof SYSTEM_BACKUP_TABLES)[number];
 
 let systemBackupSchemaPromise: Promise<boolean> | null = null;
+let resolvedSystemBackupTable: SystemBackupTable | null = null;
+
+function systemBackupTableDdl(table: SystemBackupTable): string[] {
+  return [
+    `CREATE TABLE IF NOT EXISTS ${table} (
+      id serial PRIMARY KEY,
+      created_at text NOT NULL,
+      size_bytes integer NOT NULL DEFAULT 0,
+      checksum text NOT NULL DEFAULT '',
+      payload text NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_system_backups_created ON ${table} (created_at)`,
+  ];
+}
+
+async function grantSystemBackupAccess(table: SystemBackupTable): Promise<void> {
+  if (table === 'bdt_backups.system_backups') {
+    await grantRuntimeAccess(
+      ['bdt_backups.system_backups'],
+      ['bdt_backups.system_backups_id_seq'],
+      ['bdt_backups']
+    );
+  } else {
+    await grantRuntimeAccess(['public.system_backups'], ['public.system_backups_id_seq']);
+  }
+}
+
+/** Qual tabela de backups já existe (public tem preferência), ou null. */
+async function discoverSystemBackupTable(): Promise<SystemBackupTable | null> {
+  const rows = await queryRuntime<{ public_table: string | null; fallback_table: string | null }>(
+    `SELECT to_regclass('public.system_backups')::text AS public_table,
+            to_regclass('bdt_backups.system_backups')::text AS fallback_table`
+  );
+  if (rows[0]?.public_table) return 'public.system_backups';
+  if (rows[0]?.fallback_table) return 'bdt_backups.system_backups';
+  return null;
+}
+
+/**
+ * Fallback: cria o schema próprio bdt_backups e a tabela dentro dele.
+ * Tenta pela conexão administrativa (ou runtime, sem credenciais admin);
+ * se ela não tiver CREATE no banco (42501) e houver admin, tenta também
+ * pela conexão de runtime — quem conseguir criar vira owner do schema.
+ */
+async function createFallbackSystemBackupTable(): Promise<void> {
+  const statements = [
+    `CREATE SCHEMA IF NOT EXISTS bdt_backups`,
+    ...systemBackupTableDdl('bdt_backups.system_backups'),
+  ];
+  try {
+    await executeDdl(statements);
+  } catch (error) {
+    if (pgErrorCode(error) !== '42501' || !hasAdminDbCredentials()) throw error;
+    await executeDdl(statements, { connection: 'runtime' });
+  }
+  await grantSystemBackupAccess('bdt_backups.system_backups');
+}
 
 /**
  * Garante a tabela system_backups de forma idempotente (projeto sem
- * migrations). O DDL roda pela conexão administrativa
- * (SQL_ADMIN_USER/SQL_ADMIN_PASSWORD) quando disponível: em produção o
- * usuário de runtime não tem permissão de CREATE no schema public (42501).
- * Nunca lança: em falha loga erro claro e retorna false.
+ * migrations). Ordem: se alguma das tabelas já existe, usa essa; senão tenta
+ * public.system_backups pelo DDL administrativo e, em 42501, cai para o
+ * schema próprio bdt_backups. Nunca lança: em falha loga erro claro e
+ * retorna false.
  */
 export function ensureSystemBackupSchema(): Promise<boolean> {
   if (!systemBackupSchemaPromise) {
     systemBackupSchemaPromise = (async () => {
       try {
-        await executeDdl([
-          `CREATE TABLE IF NOT EXISTS system_backups (
-            id serial PRIMARY KEY,
-            created_at text NOT NULL,
-            size_bytes integer NOT NULL DEFAULT 0,
-            checksum text NOT NULL DEFAULT '',
-            payload text NOT NULL
-          )`,
-          `CREATE INDEX IF NOT EXISTS idx_system_backups_created ON system_backups (created_at)`,
-        ]);
-        await grantRuntimeAccess(['system_backups'], ['system_backups_id_seq']);
-        return true;
+        const existing = await discoverSystemBackupTable().catch(() => null);
+        if (existing) {
+          resolvedSystemBackupTable = existing;
+          // Índice e GRANTs best-effort: a tabela já existe e pode ser de
+          // outro owner; sem eles o backup continua funcionando.
+          await executeDdl([
+            `CREATE INDEX IF NOT EXISTS idx_system_backups_created ON ${existing} (created_at)`,
+          ]).catch(() => undefined);
+          await grantSystemBackupAccess(existing);
+          return true;
+        }
+        try {
+          await executeDdl(systemBackupTableDdl('public.system_backups'));
+          resolvedSystemBackupTable = 'public.system_backups';
+          await grantSystemBackupAccess('public.system_backups');
+          return true;
+        } catch (error) {
+          if (pgErrorCode(error) !== '42501') throw error;
+          // A tabela pública pode ter sido criada e só o índice ter falhado;
+          // nesse caso ela é a tabela válida, sem fallback.
+          const afterFailure = await discoverSystemBackupTable().catch(() => null);
+          if (afterFailure) {
+            resolvedSystemBackupTable = afterFailure;
+            await grantSystemBackupAccess(afterFailure);
+            return true;
+          }
+          await createFallbackSystemBackupTable();
+          resolvedSystemBackupTable = 'bdt_backups.system_backups';
+          console.log(
+            'Sem permissão de CREATE no schema public (42501); ' +
+              'backups do servidor usarão bdt_backups.system_backups.'
+          );
+          return true;
+        }
       } catch (error) {
         console.error(
           'Falha ao garantir a tabela system_backups. O servidor continua no ar, ' +
@@ -2542,31 +2698,46 @@ export function ensureSystemBackupSchema(): Promise<boolean> {
   return systemBackupSchemaPromise;
 }
 
-function toServerBackupRecord(row: {
+/**
+ * Nome qualificado da tabela de backups, da lista fechada acima. Garante o
+ * schema antes; lança se a tabela estiver indisponível.
+ */
+async function resolveSystemBackupTable(): Promise<SystemBackupTable> {
+  if (resolvedSystemBackupTable) return resolvedSystemBackupTable;
+  await ensureSystemBackupSchema();
+  if (resolvedSystemBackupTable) return resolvedSystemBackupTable;
+  const discovered = await discoverSystemBackupTable().catch(() => null);
+  if (discovered) {
+    resolvedSystemBackupTable = discovered;
+    return discovered;
+  }
+  throw new Error('Tabela system_backups indisponível (ver log de schema).');
+}
+
+interface ServerBackupDbRow extends Record<string, unknown> {
   id: number;
-  createdAt: string;
-  sizeBytes: number;
+  created_at: string;
+  size_bytes: number;
   checksum: string;
-}): ServerBackupRecord {
+  payload?: string;
+}
+
+function toServerBackupRecord(row: ServerBackupDbRow): ServerBackupRecord {
   return {
     id: row.id,
-    createdAt: row.createdAt,
-    sizeBytes: row.sizeBytes,
+    createdAt: row.created_at,
+    sizeBytes: row.size_bytes,
     checksum: row.checksum,
   };
 }
 
 export async function listServerBackups(limit = 14): Promise<ServerBackupRecord[]> {
-  const rows = await db
-    .select({
-      id: systemBackups.id,
-      createdAt: systemBackups.createdAt,
-      sizeBytes: systemBackups.sizeBytes,
-      checksum: systemBackups.checksum,
-    })
-    .from(systemBackups)
-    .orderBy(desc(systemBackups.id))
-    .limit(Math.max(1, Math.min(100, limit)));
+  const table = await resolveSystemBackupTable();
+  const rows = await queryRuntime<ServerBackupDbRow>(
+    `SELECT id, created_at, size_bytes, checksum FROM ${table}
+      ORDER BY id DESC LIMIT $1`,
+    [Math.max(1, Math.min(100, limit))]
+  );
   return rows.map(toServerBackupRecord);
 }
 
@@ -2578,13 +2749,14 @@ export async function getLatestServerBackup(): Promise<ServerBackupRecord | null
 export async function getServerBackupPayload(
   id: number
 ): Promise<{ record: ServerBackupRecord; payload: string } | null> {
-  const rows = await db
-    .select()
-    .from(systemBackups)
-    .where(eq(systemBackups.id, id))
-    .limit(1);
+  const table = await resolveSystemBackupTable();
+  const rows = await queryRuntime<ServerBackupDbRow>(
+    `SELECT id, created_at, size_bytes, checksum, payload FROM ${table}
+      WHERE id = $1 LIMIT 1`,
+    [id]
+  );
   if (!rows[0]) return null;
-  return { record: toServerBackupRecord(rows[0]), payload: rows[0].payload };
+  return { record: toServerBackupRecord(rows[0]), payload: rows[0].payload ?? '' };
 }
 
 /** Insere um backup do servidor e aplica a retenção (últimos `keep`). */
@@ -2592,31 +2764,21 @@ export async function insertServerBackup(
   input: { createdAt: string; sizeBytes: number; checksum: string; payload: string },
   keep = 14
 ): Promise<ServerBackupRecord> {
-  return db.transaction(async (tx) => {
-    const inserted = await tx
-      .insert(systemBackups)
-      .values({
-        createdAt: input.createdAt,
-        sizeBytes: input.sizeBytes,
-        checksum: input.checksum,
-        payload: input.payload,
-      })
-      .returning({
-        id: systemBackups.id,
-        createdAt: systemBackups.createdAt,
-        sizeBytes: systemBackups.sizeBytes,
-        checksum: systemBackups.checksum,
-      });
-    const keepRows = await tx
-      .select({ id: systemBackups.id })
-      .from(systemBackups)
-      .orderBy(desc(systemBackups.id))
-      .limit(Math.max(1, keep));
-    const keepIds = keepRows.map((r) => r.id);
+  const table = await resolveSystemBackupTable();
+  return withRuntimeTransaction(async (query) => {
+    const inserted = await query<ServerBackupDbRow>(
+      `INSERT INTO ${table} (created_at, size_bytes, checksum, payload)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, created_at, size_bytes, checksum`,
+      [input.createdAt, input.sizeBytes, input.checksum, input.payload]
+    );
+    const keepRows = await query<{ id: number }>(
+      `SELECT id FROM ${table} ORDER BY id DESC LIMIT $1`,
+      [Math.max(1, keep)]
+    );
+    const keepIds = keepRows.map((row) => row.id);
     if (keepIds.length > 0) {
-      await tx
-        .delete(systemBackups)
-        .where(sql`${systemBackups.id} NOT IN (${sql.join(keepIds.map((id) => sql`${id}`), sql`, `)})`);
+      await query(`DELETE FROM ${table} WHERE id <> ALL($1::int[])`, [keepIds]);
     }
     return toServerBackupRecord(inserted[0]);
   });

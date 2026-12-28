@@ -406,9 +406,14 @@ let autoBackupInFlight = false;
 
 export async function runAutoCloudBackupIfDue(
   appUser: AuthUser | null | undefined
-): Promise<{ created: boolean; record?: CloudBackupRecord }> {
+): Promise<{
+  created: boolean;
+  record?: CloudBackupRecord;
+  /** Data (ms) do backup automático em nuvem mais recente, se houver. */
+  latestAutoCreatedAtMs: number | null;
+}> {
   if (!appUser || appUser.role !== 'admin' || !auth.currentUser || autoBackupInFlight) {
-    return { created: false };
+    return { created: false, latestAutoCreatedAtMs: null };
   }
 
   autoBackupInFlight = true;
@@ -420,11 +425,11 @@ export async function runAutoCloudBackupIfDue(
 
     const isDue = !latestAuto || Date.now() - latestAuto.createdAtMs >= AUTO_BACKUP_INTERVAL_MS;
     if (!isDue) {
-      return { created: false };
+      return { created: false, latestAutoCreatedAtMs: latestAuto.createdAtMs };
     }
 
     const { record } = await saveCloudBackupSnapshot(appUser, 'automatic');
-    return { created: true, record };
+    return { created: true, record, latestAutoCreatedAtMs: record.createdAtMs };
   } finally {
     autoBackupInFlight = false;
   }

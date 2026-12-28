@@ -4,6 +4,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { BACKUP_APP_NAME, BACKUP_FORMAT_VERSION } from './src/types.ts';
 import {
   createAccessToken,
   hashPassword,
@@ -14,10 +15,16 @@ import {
   approvePasswordResetRequest,
   changeOwnPassword,
   consumePasswordResetToken,
+  collectFullSystemSnapshot,
   createBulletinWithTrips,
   createPasswordResetRequest,
   createPasswordResetToken,
   ensurePasswordRecoverySchema,
+  ensureSystemBackupSchema,
+  getLatestServerBackup,
+  getServerBackupPayload,
+  insertServerBackup,
+  listServerBackups,
   invalidatePasswordResetToken,
   listPendingPasswordResetRequests,
   rejectPasswordResetRequest,
@@ -46,6 +53,7 @@ import {
   updateBulletinDraftForUser,
   updateTripForUser,
   updateUserAccountByAdmin,
+  type FullSystemSnapshot,
   type SanitizedBulletinPayload,
   type SanitizedTripPayload,
 } from './src/db/bdtRepository.ts';
@@ -54,7 +62,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use('/api/admin/backup/import', express.json({ limit: '25mb' }));
+app.use('/api/admin/backup/import', express.json({ limit: '60mb' }));
 app.use(express.json({ limit: '4mb' }));
 app.disable('x-powered-by');
 app.use((_req, res, next) => {
@@ -403,23 +411,20 @@ function generateTemporaryPassword(): string {
   return `${group()}-${group()}-${group()}`;
 }
 
-async function sendPasswordResetEmail(
-  req: express.Request,
-  toEmail: string,
-  token: string
-): Promise<void> {
+/** Envio transacional via Brevo. Nunca loga chave, token ou corpo. */
+async function sendBrevoEmail(input: {
+  toEmail: string;
+  subject: string;
+  textContent: string;
+  htmlContent: string;
+}): Promise<void> {
   const apiKey = process.env.BREVO_API_KEY?.trim();
   const senderEmail = process.env.BREVO_SENDER_EMAIL?.trim();
   if (!apiKey || !senderEmail) {
     throw new Error(
-      'Envio de e-mail de recuperação não configurado: defina BREVO_API_KEY e BREVO_SENDER_EMAIL nos segredos do ambiente.'
+      'Envio de e-mail não configurado: defina BREVO_API_KEY e BREVO_SENDER_EMAIL nos segredos do ambiente.'
     );
   }
-  const appUrl = (process.env.APP_URL?.trim() || `${req.protocol}://${req.get('host')}`).replace(
-    /\/+$/,
-    ''
-  );
-  const resetLink = `${appUrl}/?resetToken=${encodeURIComponent(token)}`;
   const response = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     headers: {
@@ -429,22 +434,39 @@ async function sendPasswordResetEmail(
     },
     body: JSON.stringify({
       sender: { name: 'Boletim Diário de Tráfego', email: senderEmail },
-      to: [{ email: toEmail }],
-      subject: 'Redefinição de senha — Boletim Diário de Tráfego',
-      textContent:
-        'Recebemos uma solicitação para redefinir a senha da sua conta de administrador no Boletim Diário de Tráfego.\n\n' +
-        `Para criar uma nova senha, acesse o link abaixo (válido por 30 minutos e de uso único):\n${resetLink}\n\n` +
-        'Se você não solicitou esta redefinição, ignore este e-mail; sua senha atual continua válida.',
-      htmlContent:
-        '<p>Recebemos uma solicitação para redefinir a senha da sua conta de administrador no <strong>Boletim Diário de Tráfego</strong>.</p>' +
-        `<p><a href="${resetLink}">Clique aqui para criar uma nova senha</a> (link válido por 30 minutos e de uso único).</p>` +
-        '<p>Se você não solicitou esta redefinição, ignore este e-mail; sua senha atual continua válida.</p>',
+      to: [{ email: input.toEmail }],
+      subject: input.subject,
+      textContent: input.textContent,
+      htmlContent: input.htmlContent,
     }),
   });
   if (!response.ok) {
-    // Não loga corpo da resposta nem o link/token.
-    throw new Error(`Brevo recusou o envio do e-mail de recuperação (HTTP ${response.status}).`);
+    throw new Error(`Brevo recusou o envio do e-mail (HTTP ${response.status}).`);
   }
+}
+
+async function sendPasswordResetEmail(
+  req: express.Request,
+  toEmail: string,
+  token: string
+): Promise<void> {
+  const appUrl = (process.env.APP_URL?.trim() || `${req.protocol}://${req.get('host')}`).replace(
+    /\/+$/,
+    ''
+  );
+  const resetLink = `${appUrl}/?resetToken=${encodeURIComponent(token)}`;
+  await sendBrevoEmail({
+    toEmail,
+    subject: 'Redefinição de senha — Boletim Diário de Tráfego',
+    textContent:
+      'Recebemos uma solicitação para redefinir a senha da sua conta de administrador no Boletim Diário de Tráfego.\n\n' +
+      `Para criar uma nova senha, acesse o link abaixo (válido por 30 minutos e de uso único):\n${resetLink}\n\n` +
+      'Se você não solicitou esta redefinição, ignore este e-mail; sua senha atual continua válida.',
+    htmlContent:
+      '<p>Recebemos uma solicitação para redefinir a senha da sua conta de administrador no <strong>Boletim Diário de Tráfego</strong>.</p>' +
+      `<p><a href="${resetLink}">Clique aqui para criar uma nova senha</a> (link válido por 30 minutos e de uso único).</p>` +
+      '<p>Se você não solicitou esta redefinição, ignore este e-mail; sua senha atual continua válida.</p>',
+  });
 }
 
 app.post('/api/auth/forgot-password', async (req, res) => {
@@ -794,6 +816,327 @@ app.get('/api/admin/bulletins/report', requireAuth, async (req: AuthRequest, res
   }
 });
 
+// ---------------------------------------------------------------------------
+// Backup automático do servidor (system_backups, payload criptografado)
+// ---------------------------------------------------------------------------
+//
+// Diferente do backup em nuvem do navegador, este roda no servidor: uma
+// verificação ~1min após a subida e depois de hora em hora gera um snapshot
+// completo se o mais recente tiver 24h ou mais. O snapshot é gravado
+// criptografado com AES-256-GCM (chave derivada por HKDF-SHA256 de
+// BACKUP_ENCRYPTION_KEY, ou de SESSION_SECRET se aquela não existir) na
+// tabela system_backups, com retenção dos últimos 14. Sem ator humano, não
+// grava em audit_logs (que exige ator real); falhas vão para o log do
+// servidor e, no máximo 1x/dia, para um e-mail de alerta ao administrador.
+
+const SERVER_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const SERVER_BACKUP_RETENTION = 14;
+const SERVER_BACKUP_CHECK_MS = 60 * 60 * 1000;
+
+let serverBackupInFlight = false;
+let serverBackupLastAlertAtMs = 0;
+let serverBackupWeakKeyWarned = false;
+
+function serverBackupSecret(): string {
+  const dedicated = process.env.BACKUP_ENCRYPTION_KEY?.trim();
+  const secret = dedicated || process.env.SESSION_SECRET?.trim() || '';
+  if (!secret) {
+    throw new Error(
+      'BACKUP_ENCRYPTION_KEY e SESSION_SECRET ausentes: sem segredo estável o backup do servidor não pode ser criptografado de forma recuperável.'
+    );
+  }
+  if (secret.length < 32 && !serverBackupWeakKeyWarned) {
+    serverBackupWeakKeyWarned = true;
+    console.warn(
+      'AVISO: o segredo usado para criptografar o backup do servidor tem menos de 32 caracteres. Defina BACKUP_ENCRYPTION_KEY com um valor longo e aleatório.'
+    );
+  }
+  return secret;
+}
+
+function deriveServerBackupKey(secret: string, salt: Buffer): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync('sha256', secret, salt, 'bdt-system-backup-v1', 32)
+  );
+}
+
+function encryptServerBackupPayload(plaintext: string): string {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = deriveServerBackupKey(serverBackupSecret(), salt);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  return JSON.stringify({
+    v: 1,
+    alg: 'AES-256-GCM',
+    kdf: 'HKDF-SHA256',
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    data: data.toString('base64'),
+  });
+}
+
+function decryptServerBackupPayload(payload: string): string {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    throw new Error('Payload do backup do servidor corrompido (JSON inválido).');
+  }
+  if (
+    !parsed ||
+    parsed.v !== 1 ||
+    parsed.alg !== 'AES-256-GCM' ||
+    typeof parsed.salt !== 'string' ||
+    typeof parsed.iv !== 'string' ||
+    typeof parsed.tag !== 'string' ||
+    typeof parsed.data !== 'string'
+  ) {
+    throw new Error('Payload do backup do servidor em formato não suportado.');
+  }
+  const key = deriveServerBackupKey(
+    serverBackupSecret(),
+    Buffer.from(parsed.salt, 'base64')
+  );
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    key,
+    Buffer.from(parsed.iv, 'base64')
+  );
+  decipher.setAuthTag(Buffer.from(parsed.tag, 'base64'));
+  try {
+    return Buffer.concat([
+      decipher.update(Buffer.from(parsed.data, 'base64')),
+      decipher.final(),
+    ]).toString('utf8');
+  } catch {
+    throw new Error(
+      'Não foi possível descriptografar o backup do servidor. A chave (BACKUP_ENCRYPTION_KEY/SESSION_SECRET) pode ter mudado desde a geração.'
+    );
+  }
+}
+
+/** Envelope no mesmo formato do arquivo de backup (restaurável pela tela). */
+function buildServerBackupEnvelope(snapshot: FullSystemSnapshot, exportedAt: string) {
+  const data = {
+    users: snapshot.users,
+    bulletins: snapshot.bulletins,
+    trips: snapshot.trips,
+    vehicles: snapshot.vehicles,
+    auditLogs: snapshot.auditLogs,
+    settings: { themeId: 'claro-moderno', lastDarkThemeId: 'grafite-azul' },
+  };
+  const checksumSha256 = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(data))
+    .digest('hex');
+  return {
+    appName: BACKUP_APP_NAME,
+    formatVersion: BACKUP_FORMAT_VERSION,
+    encrypted: false as const,
+    exportedAt,
+    metadata: {
+      appName: BACKUP_APP_NAME,
+      formatVersion: BACKUP_FORMAT_VERSION,
+      exportedAt,
+      exportedBy: {
+        uid: 'servidor',
+        name: 'Backup automático do servidor',
+        email: 'servidor',
+        role: 'admin' as const,
+      },
+      counts: {
+        users: data.users.length,
+        bulletins: data.bulletins.length,
+        trips: data.trips.length,
+        vehicles: data.vehicles.length,
+        auditLogs: data.auditLogs.length,
+        settings: 1,
+      },
+      checksumSha256,
+      source: 'local_file' as const,
+    },
+    data,
+  };
+}
+
+async function maybeSendServerBackupFailureAlert(error: unknown): Promise<void> {
+  const now = Date.now();
+  if (now - serverBackupLastAlertAtMs < SERVER_BACKUP_INTERVAL_MS) return;
+  const toEmail = (process.env.ADMIN_RECOVERY_EMAIL || '').trim().toLowerCase();
+  if (!isValidEmailFormat(toEmail)) return;
+  try {
+    const latest = await getLatestServerBackup().catch(() => null);
+    const latestMs = latest ? Date.parse(latest.createdAt) : 0;
+    // Só alerta se não há sucesso recente: falha isolada com backup de
+    // ontem válido não precisa acordar ninguém.
+    if (latest && Number.isFinite(latestMs) && now - latestMs < SERVER_BACKUP_INTERVAL_MS) {
+      return;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    await sendBrevoEmail({
+      toEmail,
+      subject: 'Falha no backup automático — Boletim Diário de Tráfego',
+      textContent:
+        'O backup automático do servidor do Boletim Diário de Tráfego falhou.\n\n' +
+        `Último backup do servidor com sucesso: ${latest ? latest.createdAt : 'nenhum registrado'}.\n` +
+        `Erro: ${message.slice(0, 300)}\n\n` +
+        'Verifique os logs do servidor e a tela de Backup do sistema.',
+      htmlContent:
+        '<p>O backup automático do servidor do <strong>Boletim Diário de Tráfego</strong> falhou.</p>' +
+        `<p>Último backup do servidor com sucesso: ${latest ? latest.createdAt : 'nenhum registrado'}.</p>` +
+        '<p>Verifique os logs do servidor e a tela de Backup do sistema.</p>',
+    });
+    serverBackupLastAlertAtMs = now;
+  } catch (alertError) {
+    console.error(
+      'Falha ao enviar e-mail de alerta do backup do servidor:',
+      alertError instanceof Error ? alertError.message : alertError
+    );
+  }
+}
+
+/**
+ * Gera um backup do servidor se vencido (ou sempre, com force). Retorna o
+ * registro criado ou null se ainda não venceu. Lança em caso de falha —
+ * quem chama decide entre responder erro (rota manual) ou logar/alertar
+ * (agendador).
+ */
+async function runServerBackupIfDue(force = false) {
+  if (serverBackupInFlight) {
+    if (force) {
+      throw new DomainError(409, 'Já existe um backup do servidor em andamento.');
+    }
+    return null;
+  }
+  serverBackupInFlight = true;
+  try {
+    const schemaOk = await ensureSystemBackupSchema();
+    if (!schemaOk) {
+      throw new Error('Tabela system_backups indisponível (ver log de schema).');
+    }
+    if (!force) {
+      const latest = await getLatestServerBackup();
+      const latestMs = latest ? Date.parse(latest.createdAt) : 0;
+      if (latest && Number.isFinite(latestMs) && Date.now() - latestMs < SERVER_BACKUP_INTERVAL_MS) {
+        return null;
+      }
+    }
+    const exportedAt = new Date().toISOString();
+    const snapshot = await collectFullSystemSnapshot();
+    const envelope = buildServerBackupEnvelope(snapshot, exportedAt);
+    const plaintext = JSON.stringify(envelope);
+    const record = await insertServerBackup(
+      {
+        createdAt: exportedAt,
+        sizeBytes: Buffer.byteLength(plaintext, 'utf8'),
+        checksum: envelope.metadata.checksumSha256,
+        payload: encryptServerBackupPayload(plaintext),
+      },
+      SERVER_BACKUP_RETENTION
+    );
+    console.log(
+      `Backup automático do servidor criado (id ${record.id}, ${record.sizeBytes} bytes, ${envelope.metadata.counts.bulletins} BDTs).`
+    );
+    return record;
+  } finally {
+    serverBackupInFlight = false;
+  }
+}
+
+function scheduleServerBackups(): void {
+  const check = () => {
+    void runServerBackupIfDue(false).catch(async (error) => {
+      console.error(
+        'Falha no backup automático do servidor:',
+        error instanceof Error ? error.message : error
+      );
+      await maybeSendServerBackupFailureAlert(error);
+    });
+  };
+  setTimeout(check, 60 * 1000).unref?.();
+  setInterval(check, SERVER_BACKUP_CHECK_MS).unref?.();
+}
+
+app.get('/api/admin/backup/server', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    await requireAdminUser(req);
+    await ensureSystemBackupSchema();
+    const backups = await listServerBackups(SERVER_BACKUP_RETENTION);
+    res.json({ backups });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao listar backups do servidor.');
+  }
+});
+
+app.post('/api/admin/backup/server/run', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const actor = await requireAdminUser(req);
+    const record = await runServerBackupIfDue(true);
+    if (record) {
+      await recordBackupAuditEventForAdmin(
+        actor,
+        'create_server_backup',
+        `Backup do servidor gerado manualmente pelo administrador (id ${record.id}, ${record.sizeBytes} bytes).`,
+        String(record.id)
+      ).catch((auditError) =>
+        console.error('Falha ao auditar backup manual do servidor:', auditError)
+      );
+    }
+    res.json({ ok: true, backup: record });
+  } catch (err) {
+    handleRouteError(res, err, 'Erro ao gerar backup do servidor.');
+  }
+});
+
+app.get(
+  '/api/admin/backup/server/:id/download',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const actor = await requireAdminUser(req);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Identificador de backup inválido.' });
+        return;
+      }
+      await ensureSystemBackupSchema();
+      const found = await getServerBackupPayload(id);
+      if (!found) {
+        res.status(404).json({ error: 'Backup do servidor não encontrado.' });
+        return;
+      }
+      const plaintext = decryptServerBackupPayload(found.payload);
+      const parsed = JSON.parse(plaintext);
+      const actualChecksum = crypto
+        .createHash('sha256')
+        .update(JSON.stringify(parsed?.data ?? null))
+        .digest('hex');
+      if (found.record.checksum && actualChecksum !== found.record.checksum) {
+        throw new Error('Checksum do backup do servidor divergente; download bloqueado.');
+      }
+      await recordBackupAuditEventForAdmin(
+        actor,
+        'download_server_backup',
+        `Backup do servidor (id ${id}) baixado pelo administrador.`,
+        String(id)
+      ).catch((auditError) =>
+        console.error('Falha ao auditar download de backup do servidor:', auditError)
+      );
+      const stamp = found.record.createdAt.replace(/[:.]/g, '-').slice(0, 19);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="bdt-backup-servidor-${stamp}.json"`
+      );
+      res.send(plaintext);
+    } catch (err) {
+      handleRouteError(res, err, 'Erro ao baixar backup do servidor.');
+    }
+  }
+);
+
 app.get('/api/admin/backup/export', requireAuth, async (req: AuthRequest, res) => {
   try {
     const actor = await requireAdminUser(req);
@@ -875,6 +1218,8 @@ app.post('/api/admin/backup/audit', requireAuth, async (req: AuthRequest, res) =
       'create_auto_cloud_backup',
       'download_cloud_backup',
       'delete_cloud_backup',
+      'create_server_backup',
+      'download_server_backup',
     ]);
     const action = typeof body.action === 'string' ? body.action.trim() : '';
     if (!allowedActions.has(action)) {
@@ -1049,6 +1394,8 @@ async function startServer() {
 
   // Idempotente e sem derrubar o servidor em caso de falha (loga o erro).
   await ensurePasswordRecoverySchema();
+  await ensureSystemBackupSchema();
+  scheduleServerBackups();
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

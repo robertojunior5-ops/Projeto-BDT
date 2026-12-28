@@ -154,6 +154,23 @@ export const auditLogs = pgTable(
   ]
 );
 
+/**
+ * Backups automáticos gerados pelo servidor (snapshot completo criptografado
+ * com AES-256-GCM; a chave nunca fica no banco). O payload é um envelope JSON
+ * com salt/IV/tag/dados em base64 — nunca o snapshot em texto puro.
+ */
+export const systemBackups = pgTable(
+  'system_backups',
+  {
+    id: serial('id').primaryKey(),
+    createdAt: text('created_at').notNull(),
+    sizeBytes: integer('size_bytes').notNull().default(0),
+    checksum: text('checksum').notNull().default(''),
+    payload: text('payload').notNull(),
+  },
+  (table) => [index('idx_system_backups_created').on(table.createdAt)]
+);
+
 export const usersRelations = relations(users, ({ many }) => ({
   bulletins: many(bulletins),
 }));
@@ -179,3 +196,4 @@ export type PasswordResetTokenRow = typeof passwordResetTokens.$inferSelect;
 export type BulletinRow = typeof bulletins.$inferSelect;
 export type TripRow = typeof trips.$inferSelect;
 export type AuditLogRow = typeof auditLogs.$inferSelect;
+export type SystemBackupRow = typeof systemBackups.$inferSelect;

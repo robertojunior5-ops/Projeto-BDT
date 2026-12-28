@@ -137,6 +137,7 @@ function AppShell() {
   const [adminReportError, setAdminReportError] = useState<string | null>(null);
   const [isEditingFinalized, setIsEditingFinalized] = useState(false);
   const [autoBackupNotice, setAutoBackupNotice] = useState<string | null>(null);
+  const [backupWarnings, setBackupWarnings] = useState<string[]>([]);
 
   const tripLogRef = useRef<TripLogHandle | null>(null);
   const [tripFormDirty, setTripFormDirty] = useState(false);
@@ -322,11 +323,48 @@ function AppShell() {
   useEffect(() => {
     if (!user || user.role !== 'admin') {
       setAutoBackupNotice(null);
+      setBackupWarnings([]);
       return;
     }
 
     let cancelled = false;
     let checkedSessionUid: string | null = null;
+    const STALE_MS = 48 * 60 * 60 * 1000;
+
+    const addWarning = (warning: string) => {
+      if (cancelled) return;
+      setBackupWarnings((prev) => (prev.includes(warning) ? prev : [...prev, warning]));
+    };
+
+    // Backup do servidor: avisa se o mais recente tiver mais de 48h (ou não
+    // existir), mesmo que o backup em nuvem do navegador esteja em dia.
+    void authFetch('/api/admin/backup/server')
+      .then(async (resp) => {
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data?.error || 'Não foi possível verificar os backups do servidor.');
+        }
+        const latest = Array.isArray(data?.backups) ? data.backups[0] : null;
+        const latestMs = latest ? Date.parse(latest.createdAt) : NaN;
+        if (!latest || !Number.isFinite(latestMs)) {
+          addWarning(
+            'Ainda não há backup automático do servidor registrado. Ele é gerado diariamente pelo servidor; se persistir, verifique a tela de Backup.'
+          );
+        } else if (Date.now() - latestMs > STALE_MS) {
+          addWarning(
+            `O backup automático do servidor está atrasado: o mais recente é de ${new Date(
+              latestMs
+            ).toLocaleString('pt-BR')}. Verifique a tela de Backup.`
+          );
+        }
+      })
+      .catch((err) => {
+        addWarning(
+          `Não foi possível verificar o backup automático do servidor: ${
+            err instanceof Error ? err.message : 'erro desconhecido'
+          }`
+        );
+      });
 
     const unsubscribe = subscribeFirebaseAdminAuth((fbSession) => {
       if (cancelled || !fbSession) return;
@@ -335,16 +373,33 @@ function AppShell() {
 
       void runAutoCloudBackupIfDue(user)
         .then((res) => {
-          if (!cancelled && res.created && res.record) {
+          if (cancelled) return;
+          if (res.created && res.record) {
             setAutoBackupNotice(
               `Backup automático diário criado na nuvem às ${new Date(
                 res.record.createdAtMs
               ).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`
             );
+          } else if (
+            res.latestAutoCreatedAtMs === null ||
+            Date.now() - res.latestAutoCreatedAtMs > STALE_MS
+          ) {
+            addWarning(
+              res.latestAutoCreatedAtMs === null
+                ? 'Não há backup automático em nuvem (Firebase) registrado.'
+                : `O backup automático em nuvem (Firebase) está atrasado: o mais recente é de ${new Date(
+                    res.latestAutoCreatedAtMs
+                  ).toLocaleString('pt-BR')}.`
+            );
           }
         })
-        .catch(() => {
-          // Non-blocking background auto backup: never interrupt app startup
+        .catch((err) => {
+          // Falha do backup automático nunca mais é silenciosa.
+          addWarning(
+            `O backup automático em nuvem (Firebase) falhou: ${
+              err instanceof Error ? err.message : 'erro desconhecido'
+            }`
+          );
         });
     });
 
@@ -387,6 +442,7 @@ function AppShell() {
     setAdminReport(null);
     setAdminReportError(null);
     setAutoBackupNotice(null);
+    setBackupWarnings([]);
     setIsEditingFinalized(false);
     setAuthError(null);
     setAuthNotice(null);
@@ -1056,6 +1112,22 @@ function AppShell() {
                 </div>
               </div>
             </div>
+
+            {backupWarnings.length > 0 && (
+              <div className="no-print border-b border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60">
+                <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-2.5 space-y-1">
+                  {backupWarnings.map((warning) => (
+                    <div
+                      key={warning}
+                      className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200"
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{warning}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Main Content */}
             {mustChangePassword ? (

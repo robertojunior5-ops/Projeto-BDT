@@ -18,6 +18,7 @@ import type {
   DailyVehicleGroup,
   DailyVehicleTripEntry,
   PasswordResetRequestItem,
+  ServerBackupRecord,
   UserRole,
   VehiclePerimeterPhotos,
 } from '../types.ts';
@@ -27,6 +28,7 @@ import {
   bulletins,
   passwordResetRequests,
   passwordResetTokens,
+  systemBackups,
   trips,
   users,
   type AuditLogRow,
@@ -1838,18 +1840,20 @@ function buildVehiclesCatalog(bulletinsList: BackupBulletinRecord[]): BackupVehi
   return Array.from(byPlate.values()).sort((a, b) => a.plate.localeCompare(b.plate));
 }
 
-export async function exportFullSystemSnapshotForAdmin(
-  actor: UserRow,
-  options?: { recordAudit?: boolean; auditDetails?: string }
-): Promise<{
+export interface FullSystemSnapshot {
   users: BackupUserRecord[];
   bulletins: BackupBulletinRecord[];
   trips: BulletinTrip[];
   vehicles: BackupVehicleRecord[];
   auditLogs: AuditLogEntry[];
-}> {
-  assertAdminRole(actor);
+}
 
+/**
+ * Coleta o snapshot completo sem ator humano (usado pelo backup automático
+ * do servidor). Não grava auditoria: audit_logs exige um ator real e o
+ * agendador não deve inventar um.
+ */
+export async function collectFullSystemSnapshot(): Promise<FullSystemSnapshot> {
   try {
     const [userRows, bulletinRows, tripRows, auditRows] = await Promise.all([
       db.select().from(users).orderBy(asc(users.id)),
@@ -1868,6 +1872,8 @@ export async function exportFullSystemSnapshotForAdmin(
         email: u.email,
         role: normalizeUserRole(u.role),
         active: Boolean(u.active),
+        recoveryEmail: u.recoveryEmail || '',
+        mustChangePassword: Boolean(u.mustChangePassword),
         createdAt: u.createdAt ? u.createdAt.toISOString() : new Date().toISOString(),
       };
     });
@@ -1890,19 +1896,6 @@ export async function exportFullSystemSnapshotForAdmin(
     const exportedAuditLogs = auditRows.map(rowToAuditLog);
     const vehicles = buildVehiclesCatalog(exportedBulletins);
 
-    if (options?.recordAudit !== false) {
-      await writeAuditLog(db, {
-        entityType: 'backup',
-        entityId: `backup_${Date.now()}`,
-        bulletinId: '',
-        action: 'export_backup',
-        actor,
-        details:
-          options?.auditDetails ||
-          `Exportação completa de backup (${exportedBulletins.length} BDTs, ${exportedTrips.length} deslocamentos, ${exportedUsers.length} contas).`,
-      });
-    }
-
     return {
       users: exportedUsers,
       bulletins: exportedBulletins,
@@ -1917,6 +1910,27 @@ export async function exportFullSystemSnapshotForAdmin(
       cause: error,
     });
   }
+}
+
+export async function exportFullSystemSnapshotForAdmin(
+  actor: UserRow,
+  options?: { recordAudit?: boolean; auditDetails?: string }
+): Promise<FullSystemSnapshot> {
+  assertAdminRole(actor);
+  const snapshot = await collectFullSystemSnapshot();
+  if (options?.recordAudit !== false) {
+    await writeAuditLog(db, {
+      entityType: 'backup',
+      entityId: `backup_${Date.now()}`,
+      bulletinId: '',
+      action: 'export_backup',
+      actor,
+      details:
+        options?.auditDetails ||
+        `Exportação completa de backup (${snapshot.bulletins.length} BDTs, ${snapshot.trips.length} deslocamentos, ${snapshot.users.length} contas).`,
+    });
+  }
+  return snapshot;
 }
 
 export async function recordBackupAuditEventForAdmin(
@@ -1941,6 +1955,18 @@ export async function recordBackupAuditEventForAdmin(
       cause: error,
     });
   }
+}
+
+function backupUserRecoveryEmail(u: BackupUserRecord): string | undefined {
+  if (typeof u.recoveryEmail !== 'string') return undefined;
+  const value = u.recoveryEmail.trim().toLowerCase().slice(0, 254);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value) ? value : '';
+}
+
+function backupUserMustChangePassword(u: BackupUserRecord): boolean {
+  // Backups antigos não têm o campo: usuário recriado nasce com senha
+  // inválida (reset-required), então a troca obrigatória é o padrão seguro.
+  return typeof u.mustChangePassword === 'boolean' ? u.mustChangePassword : true;
 }
 
 export async function importFullSystemSnapshotForAdmin(
@@ -1996,12 +2022,16 @@ export async function importFullSystemSnapshotForAdmin(
 
           if (isActorMatch) {
             actorIncluded = true;
+            const actorRecoveryEmail = backupUserRecoveryEmail(u);
             await tx
               .update(users)
               .set({
                 name: String(u.name || actor.name || actor.email).slice(0, 120),
                 role: 'admin',
                 active: true,
+                ...(actorRecoveryEmail !== undefined
+                  ? { recoveryEmail: actorRecoveryEmail }
+                  : {}),
               })
               .where(eq(users.id, actor.id));
             userIdMap.set(Number(u.id), actor.id);
@@ -2019,6 +2049,8 @@ export async function importFullSystemSnapshotForAdmin(
                 passwordHash,
                 role: normalizeUserRole(u.role),
                 active: u.active !== false,
+                recoveryEmail: backupUserRecoveryEmail(u) ?? '',
+                mustChangePassword: backupUserMustChangePassword(u),
                 createdAt: u.createdAt ? new Date(u.createdAt) : new Date(),
               })
               .returning();
@@ -2170,6 +2202,8 @@ export async function importFullSystemSnapshotForAdmin(
                 passwordHash,
                 role: normalizeUserRole(u.role),
                 active: u.active !== false,
+                recoveryEmail: backupUserRecoveryEmail(u) ?? '',
+                mustChangePassword: backupUserMustChangePassword(u),
                 createdAt: u.createdAt ? new Date(u.createdAt) : new Date(),
               })
               .returning();
@@ -2189,13 +2223,33 @@ export async function importFullSystemSnapshotForAdmin(
             const existingTs = existingUser.createdAt ? existingUser.createdAt.getTime() : 0;
             const isSelf = existingUser.id === actor.id;
 
-            if (!isSelf && incomingTs >= existingTs && u.name && u.name !== existingUser.name) {
+            const incomingRecoveryEmail = backupUserRecoveryEmail(u);
+            const profileChanged = Boolean(u.name && u.name !== existingUser.name);
+            const recoveryChanged =
+              incomingRecoveryEmail !== undefined &&
+              incomingRecoveryEmail !== (existingUser.recoveryEmail || '');
+            const mustChangeChanged =
+              typeof u.mustChangePassword === 'boolean' &&
+              u.mustChangePassword !== Boolean(existingUser.mustChangePassword);
+            if (
+              !isSelf &&
+              incomingTs >= existingTs &&
+              (profileChanged || recoveryChanged || mustChangeChanged)
+            ) {
               await tx
                 .update(users)
                 .set({
-                  name: String(u.name).slice(0, 120),
-                  role: normalizeUserRole(u.role),
-                  active: u.active !== false,
+                  ...(profileChanged
+                    ? {
+                        name: String(u.name).slice(0, 120),
+                        role: normalizeUserRole(u.role),
+                        active: u.active !== false,
+                      }
+                    : {}),
+                  ...(recoveryChanged ? { recoveryEmail: incomingRecoveryEmail } : {}),
+                  ...(mustChangeChanged
+                    ? { mustChangePassword: u.mustChangePassword as boolean }
+                    : {}),
                 })
                 .where(eq(users.id, existingUser.id));
               usersUpdated += 1;
@@ -2407,4 +2461,127 @@ export async function importFullSystemSnapshotForAdmin(
       cause: error,
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Backup automático do servidor (tabela system_backups, payload criptografado)
+// ---------------------------------------------------------------------------
+
+let systemBackupSchemaPromise: Promise<boolean> | null = null;
+
+/**
+ * Garante a tabela system_backups de forma idempotente (projeto sem
+ * migrations). Nunca lança: em falha loga erro claro e retorna false.
+ * É uma tabela nova, então CREATE TABLE IF NOT EXISTS não exige ser owner
+ * das tabelas existentes.
+ */
+export function ensureSystemBackupSchema(): Promise<boolean> {
+  if (!systemBackupSchemaPromise) {
+    systemBackupSchemaPromise = (async () => {
+      try {
+        await db.execute(sql`
+          CREATE TABLE IF NOT EXISTS system_backups (
+            id serial PRIMARY KEY,
+            created_at text NOT NULL,
+            size_bytes integer NOT NULL DEFAULT 0,
+            checksum text NOT NULL DEFAULT '',
+            payload text NOT NULL
+          )
+        `);
+        await db.execute(
+          sql`CREATE INDEX IF NOT EXISTS idx_system_backups_created ON system_backups (created_at)`
+        );
+        return true;
+      } catch (error) {
+        console.error(
+          'Falha ao garantir a tabela system_backups. O servidor continua no ar, ' +
+            'mas o backup automático do servidor ficará indisponível até isso ser corrigido:',
+          error
+        );
+        systemBackupSchemaPromise = null;
+        return false;
+      }
+    })();
+  }
+  return systemBackupSchemaPromise;
+}
+
+function toServerBackupRecord(row: {
+  id: number;
+  createdAt: string;
+  sizeBytes: number;
+  checksum: string;
+}): ServerBackupRecord {
+  return {
+    id: row.id,
+    createdAt: row.createdAt,
+    sizeBytes: row.sizeBytes,
+    checksum: row.checksum,
+  };
+}
+
+export async function listServerBackups(limit = 14): Promise<ServerBackupRecord[]> {
+  const rows = await db
+    .select({
+      id: systemBackups.id,
+      createdAt: systemBackups.createdAt,
+      sizeBytes: systemBackups.sizeBytes,
+      checksum: systemBackups.checksum,
+    })
+    .from(systemBackups)
+    .orderBy(desc(systemBackups.id))
+    .limit(Math.max(1, Math.min(100, limit)));
+  return rows.map(toServerBackupRecord);
+}
+
+export async function getLatestServerBackup(): Promise<ServerBackupRecord | null> {
+  const rows = await listServerBackups(1);
+  return rows[0] ?? null;
+}
+
+export async function getServerBackupPayload(
+  id: number
+): Promise<{ record: ServerBackupRecord; payload: string } | null> {
+  const rows = await db
+    .select()
+    .from(systemBackups)
+    .where(eq(systemBackups.id, id))
+    .limit(1);
+  if (!rows[0]) return null;
+  return { record: toServerBackupRecord(rows[0]), payload: rows[0].payload };
+}
+
+/** Insere um backup do servidor e aplica a retenção (últimos `keep`). */
+export async function insertServerBackup(
+  input: { createdAt: string; sizeBytes: number; checksum: string; payload: string },
+  keep = 14
+): Promise<ServerBackupRecord> {
+  return db.transaction(async (tx) => {
+    const inserted = await tx
+      .insert(systemBackups)
+      .values({
+        createdAt: input.createdAt,
+        sizeBytes: input.sizeBytes,
+        checksum: input.checksum,
+        payload: input.payload,
+      })
+      .returning({
+        id: systemBackups.id,
+        createdAt: systemBackups.createdAt,
+        sizeBytes: systemBackups.sizeBytes,
+        checksum: systemBackups.checksum,
+      });
+    const keepRows = await tx
+      .select({ id: systemBackups.id })
+      .from(systemBackups)
+      .orderBy(desc(systemBackups.id))
+      .limit(Math.max(1, keep));
+    const keepIds = keepRows.map((r) => r.id);
+    if (keepIds.length > 0) {
+      await tx
+        .delete(systemBackups)
+        .where(sql`${systemBackups.id} NOT IN (${sql.join(keepIds.map((id) => sql`${id}`), sql`, `)})`);
+    }
+    return toServerBackupRecord(inserted[0]);
+  });
 }

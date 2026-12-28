@@ -23,8 +23,9 @@ import type {
   BackupImportMode,
   BackupImportPreview,
   CloudBackupRecord,
+  ServerBackupRecord,
 } from '../types';
-import type { AuthUser } from '../lib/authClient';
+import { authFetch, type AuthUser } from '../lib/authClient';
 import { decryptBackupEnvelope } from '../lib/backupCrypto';
 import {
   buildBackupFilename,
@@ -94,6 +95,12 @@ export function BackupSection({
   const [savingCloudBackup, setSavingCloudBackup] = useState(false);
   const [busyCloudId, setBusyCloudId] = useState<string | null>(null);
   const [confirmDeleteCloudId, setConfirmDeleteCloudId] = useState<string | null>(null);
+
+  // Model 3: Server automatic backup state
+  const [serverBackups, setServerBackups] = useState<ServerBackupRecord[]>([]);
+  const [loadingServerList, setLoadingServerList] = useState(false);
+  const [runningServerBackup, setRunningServerBackup] = useState(false);
+  const [busyServerId, setBusyServerId] = useState<number | null>(null);
 
   // Feedback & errors
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -384,6 +391,112 @@ export function BackupSection({
     }
   };
 
+  // =========================================================================
+  // Model 3 Handlers (Server Automatic Backup)
+  // =========================================================================
+  const refreshServerList = useCallback(async () => {
+    if (!isAdmin) {
+      setServerBackups([]);
+      return;
+    }
+    setLoadingServerList(true);
+    try {
+      const resp = await authFetch('/api/admin/backup/server');
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível listar os backups do servidor.');
+      }
+      setServerBackups(Array.isArray(data?.backups) ? data.backups : []);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Erro ao listar backups do servidor.'
+      );
+    } finally {
+      setLoadingServerList(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    void refreshServerList();
+  }, [refreshServerList]);
+
+  const handleRunServerBackup = async () => {
+    clearBanners();
+    setRunningServerBackup(true);
+    try {
+      const resp = await authFetch('/api/admin/backup/server/run', { method: 'POST' });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível gerar o backup do servidor.');
+      }
+      await refreshServerList();
+      setFeedback(
+        data?.backup
+          ? `Backup do servidor gerado (${formatBackupSize(data.backup.sizeBytes)}), criptografado com AES-256-GCM.`
+          : 'Backup do servidor gerado.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Erro ao gerar backup do servidor.'
+      );
+    } finally {
+      setRunningServerBackup(false);
+    }
+  };
+
+  const handleDownloadServerBackup = async (item: ServerBackupRecord) => {
+    clearBanners();
+    setBusyServerId(item.id);
+    try {
+      const resp = await authFetch(`/api/admin/backup/server/${item.id}/download`);
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data?.error || 'Não foi possível baixar o backup do servidor.');
+      }
+      const envelope = await resp.json();
+      const validated = await validatePlainBackupEnvelope(envelope);
+      const fileName = buildBackupFilename(new Date(item.createdAt), 'bdt-backup-servidor');
+      triggerJsonDownload(validated, fileName);
+      setFeedback(
+        `Backup do servidor baixado e validado (${fileName}). Para restaurar, importe esse arquivo no Modelo 1.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Erro ao baixar backup do servidor.'
+      );
+    } finally {
+      setBusyServerId(null);
+    }
+  };
+
+  const handlePrepareServerRestore = async (item: ServerBackupRecord) => {
+    clearBanners();
+    setBusyServerId(item.id);
+    setPendingEncrypted(null);
+    setConfirmChecked(false);
+    try {
+      const resp = await authFetch(`/api/admin/backup/server/${item.id}/download`);
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        throw new Error(data?.error || 'Não foi possível baixar o backup do servidor.');
+      }
+      const envelope = await validatePlainBackupEnvelope(await resp.json());
+      setPreview({
+        source: 'file',
+        fileName: `Backup do servidor de ${new Date(item.createdAt).toLocaleString('pt-BR')}`,
+        wasEncrypted: false,
+        metadata: envelope.metadata,
+        payload: envelope,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Erro ao preparar restauração do servidor.'
+      );
+    } finally {
+      setBusyServerId(null);
+    }
+  };
+
   const retainedAutoIds = computeAutomaticRetentionKeepSet(cloudBackups);
 
   if (!isAdmin) {
@@ -473,7 +586,7 @@ export function BackupSection({
                   type={showExportPassword ? 'text' : 'password'}
                   value={exportPassword}
                   onChange={(e) => setExportPassword(e.target.value)}
-                  placeholder="Senha opcional (mín. 4 caracteres)"
+                  placeholder="Senha opcional (mín. 10 caracteres)"
                   autoComplete="new-password"
                   className="w-full pl-9 pr-11 py-2 bdt-input rounded-md"
                 />
@@ -487,7 +600,7 @@ export function BackupSection({
                 </button>
               </div>
               <p className="mt-1 text-[11px] bdt-text-muted">
-                A senha nunca é salva no arquivo; salt e IV são aleatórios a cada exportação.
+                A senha nunca é salva no arquivo; salt e IV são aleatórios a cada exportação. Mínimo de 10 caracteres; espaços no início/fim são ignorados.
               </p>
             </div>
 
@@ -667,6 +780,28 @@ export function BackupSection({
               </span>
             </div>
 
+            {(() => {
+              const snapshotBytes = new TextEncoder().encode(
+                JSON.stringify(preview.payload.data)
+              ).length;
+              const restoreLimitBytes = 60 * 1024 * 1024;
+              const nearLimit = snapshotBytes > restoreLimitBytes * 0.8;
+              return (
+                <div
+                  className={
+                    nearLimit
+                      ? 'p-3 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-md text-xs text-amber-900 dark:text-amber-200'
+                      : 'text-xs bdt-text-secondary'
+                  }
+                >
+                  Tamanho do snapshot: <strong>{formatBackupSize(snapshotBytes)}</strong> ·
+                  limite de restauração: {formatBackupSize(restoreLimitBytes)}.
+                  {nearLimit &&
+                    ' Atenção: o snapshot está próximo (ou acima) do limite de restauração; fotos de perímetro são o principal fator de crescimento.'}
+                </div>
+              );
+            })()}
+
             {/* Replace vs Merge Mode Selector */}
             <div className="space-y-2">
               <div className="text-xs font-semibold">Modo de aplicação</div>
@@ -786,6 +921,14 @@ export function BackupSection({
               Projeto <span className="font-mono">{firebaseProjectId}</span> · Coleção{' '}
               <span className="font-mono">backups</span> · Backup automático a cada 24h ao abrir o
               app (retenção: 7 diários e 4 semanais automáticos; manuais preservados).
+            </p>
+            <p className="text-xs text-amber-700 dark:text-amber-300 flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                Atenção: o backup em nuvem (Firebase) <strong>não é criptografado</strong> — a
+                proteção é só o controle de acesso da conta Google. A cópia criptografada é o
+                backup automático do servidor (Modelo 3, abaixo).
+              </span>
             </p>
           </div>
 
@@ -1081,6 +1224,110 @@ export function BackupSection({
             </div>
           </div>
         )}
+      </div>
+
+      {/* ===================================================================== */}
+      {/* MODELO 3 — BACKUP AUTOMÁTICO DO SERVIDOR (CRIPTOGRAFADO)              */}
+      {/* ===================================================================== */}
+      <div className="bdt-panel-subtle rounded-lg p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-soft-text)' }} />
+              <h3 className="text-sm font-semibold">
+                Modelo 3 — Backup Automático do Servidor (Criptografado)
+              </h3>
+            </div>
+            <p className="text-xs bdt-text-muted">
+              Gerado pelo próprio servidor a cada 24h, mesmo sem ninguém abrir o sistema.
+              Snapshot completo criptografado com AES-256-GCM, retenção dos últimos 14.
+              Baixe um backup para restaurar pelo Modelo 1, ou restaure direto daqui.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={runningServerBackup}
+              onClick={handleRunServerBackup}
+              className="bdt-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md disabled:opacity-60 transition-colors"
+            >
+              <DatabaseBackup className="w-4 h-4 shrink-0" />
+              <span>{runningServerBackup ? 'Gerando...' : 'Gerar backup do servidor agora'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={loadingServerList}
+              onClick={() => void refreshServerList()}
+              aria-label="Atualizar backups do servidor"
+              className="bdt-btn-secondary inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingServerList ? 'animate-spin' : ''}`} />
+              <span>Atualizar</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="bdt-panel rounded-md overflow-hidden">
+          {loadingServerList ? (
+            <div className="p-6 text-center text-xs bdt-text-muted">
+              Carregando backups do servidor...
+            </div>
+          ) : serverBackups.length === 0 ? (
+            <div className="p-6 text-center text-xs bdt-text-muted">
+              Nenhum backup do servidor registrado ainda. O primeiro é gerado cerca de 1 minuto
+              após o servidor subir, ou agora pelo botão acima.
+            </div>
+          ) : (
+            <div className="divide-y bdt-border">
+              {serverBackups.map((item) => {
+                const isBusy = busyServerId === item.id;
+                const nearRestoreLimit = item.sizeBytes > 60 * 1024 * 1024 * 0.8;
+                return (
+                  <div
+                    key={item.id}
+                    className="p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="font-mono font-semibold tabular-nums">
+                        {new Date(item.createdAt).toLocaleString('pt-BR')}
+                      </div>
+                      <div className="bdt-text-muted font-mono tabular-nums">
+                        {formatBackupSize(item.sizeBytes)} · criptografado (AES-256-GCM)
+                        {nearRestoreLimit && (
+                          <span className="text-amber-700 dark:text-amber-300 font-sans font-semibold">
+                            {' '}
+                            · próximo do limite de restauração (60 MB)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handlePrepareServerRestore(item)}
+                        className="bdt-btn-primary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Restaurar</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleDownloadServerBackup(item)}
+                        className="bdt-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Baixar</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );

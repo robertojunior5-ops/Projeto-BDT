@@ -83,9 +83,11 @@ export async function encryptBackupPayload(
   plainEnvelope: BackupPlainFileEnvelope,
   password: string
 ): Promise<BackupEncryptedFileEnvelope> {
+  // Espaços nas pontas são ignorados (na exportação e na importação);
+  // o mínimo de 10 caracteres vale para a senha já sem esses espaços.
   const trimmedPassword = password.trim();
-  if (trimmedPassword.length < 4) {
-    throw new Error('Informe uma senha com pelo menos 4 caracteres para criptografar o backup.');
+  if (trimmedPassword.length < 10) {
+    throw new Error('Informe uma senha com pelo menos 10 caracteres para criptografar o backup.');
   }
 
   const subtle = ensureWebCrypto();
@@ -122,7 +124,10 @@ export async function decryptBackupEnvelope(
   encryptedEnvelope: BackupEncryptedFileEnvelope,
   password: string
 ): Promise<BackupPlainFileEnvelope> {
-  if (!password) {
+  // Mesma regra da exportação: espaços nas pontas são ignorados. Arquivos
+  // antigos com senha curta continuam abrindo (o mínimo só vale ao criar).
+  const trimmedPassword = password.trim();
+  if (!trimmedPassword) {
     throw new Error('Digite a senha para descriptografar o arquivo de backup.');
   }
 
@@ -148,7 +153,7 @@ export async function decryptBackupEnvelope(
   const ciphertext = base64ToBytes(encryptedEnvelope.ciphertext);
 
   const subtle = ensureWebCrypto();
-  const aesKey = await deriveAesGcmKey(password, salt, iterations, ['decrypt']);
+  const aesKey = await deriveAesGcmKey(trimmedPassword, salt, iterations, ['decrypt']);
 
   try {
     const decryptedBuffer = await subtle.decrypt(

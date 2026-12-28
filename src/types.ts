@@ -240,6 +240,9 @@ export interface BackupUserRecord {
   email: string;
   role: UserRole;
   active: boolean;
+  /** Opcionais para compatibilidade com backups antigos sem esses campos. */
+  recoveryEmail?: string;
+  mustChangePassword?: boolean;
   createdAt: string;
 }
 
@@ -380,4 +383,14 @@ export type BackupAuditAction =
   | 'create_cloud_backup'
   | 'create_auto_cloud_backup'
   | 'download_cloud_backup'
-  | 'delete_cloud_backup';
+  | 'delete_cloud_backup'
+  | 'create_server_backup'
+  | 'download_server_backup';
+
+/** Metadados de um backup automático do servidor (sem o payload). */
+export interface ServerBackupRecord {
+  id: number;
+  createdAt: string;
+  sizeBytes: number;
+  checksum: string;
+}

@@ -22,7 +22,7 @@ import type {
   UserRole,
   VehiclePerimeterPhotos,
 } from '../types.ts';
-import { db } from './index.ts';
+import { db, executeDdl, hasAdminDbCredentials } from './index.ts';
 import {
   auditLogs,
   bulletins,
@@ -439,49 +439,85 @@ export async function updateUserAccountByAdmin(
 let passwordRecoverySchemaPromise: Promise<boolean> | null = null;
 
 /**
+ * Quando o DDL roda pela conexão administrativa, as tabelas/sequences novas
+ * nascem pertencentes ao admin; concede ao usuário de runtime (SQL_USER) o
+ * acesso de leitura/escrita para o app conseguir usá-las. Best-effort por
+ * instrução: em instalações mistas (tabela antiga criada pelo runtime) um
+ * GRANT pode falhar sem que isso signifique falta de acesso. Sem credenciais
+ * administrativas, nada a conceder (o runtime criou os próprios objetos).
+ */
+async function grantRuntimeAccess(tables: string[], sequences: string[]): Promise<void> {
+  if (!hasAdminDbCredentials()) return;
+  const runtimeUser = process.env['SQL_USER']?.trim() || '';
+  if (!runtimeUser || runtimeUser === process.env['SQL_ADMIN_USER']?.trim()) return;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(runtimeUser)) {
+    console.warn(
+      'SQL_USER fora do formato esperado para GRANT automático; ' +
+        'conceda manualmente SELECT/INSERT/UPDATE/DELETE ao usuário de runtime nas tabelas novas.'
+    );
+    return;
+  }
+  const statements = [
+    ...tables.map(
+      (table) => `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ${table} TO "${runtimeUser}"`
+    ),
+    ...sequences.map(
+      (sequence) => `GRANT USAGE, SELECT ON SEQUENCE ${sequence} TO "${runtimeUser}"`
+    ),
+  ];
+  for (const statement of statements) {
+    try {
+      await executeDdl([statement]);
+    } catch (error) {
+      console.warn(
+        'Aviso: não foi possível conceder acesso ao usuário de runtime ' +
+          `(${statement.split(' ON ')[1] ?? 'objeto desconhecido'}). ` +
+          'Se o app falhar por permissão, conceda o GRANT manualmente:',
+        error instanceof Error ? error.message : error
+      );
+    }
+  }
+}
+
+/**
  * Garante as colunas/tabelas de recuperação de senha de forma idempotente,
- * já que o projeto não usa migrations. Nunca lança: em caso de falha, loga
- * um erro claro e retorna false para o servidor continuar de pé (as rotas
- * de recuperação falharão de forma genérica até o schema existir).
+ * já que o projeto não usa migrations. O DDL roda pela conexão administrativa
+ * (SQL_ADMIN_USER/SQL_ADMIN_PASSWORD) quando disponível, pois o usuário de
+ * runtime não é owner de users nem tem DDL no schema public em produção.
+ * Nunca lança: em caso de falha, loga um erro claro e retorna false para o
+ * servidor continuar de pé (as rotas de recuperação falharão de forma
+ * genérica até o schema existir).
  */
 export function ensurePasswordRecoverySchema(): Promise<boolean> {
   if (!passwordRecoverySchemaPromise) {
     passwordRecoverySchemaPromise = (async () => {
       try {
-        await db.execute(
-          sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_email text NOT NULL DEFAULT ''`
-        );
-        await db.execute(
-          sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false`
-        );
-        await db.execute(sql`
-          CREATE TABLE IF NOT EXISTS password_reset_requests (
+        await executeDdl([
+          `ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_email text NOT NULL DEFAULT ''`,
+          `ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false`,
+          `CREATE TABLE IF NOT EXISTS password_reset_requests (
             id serial PRIMARY KEY,
             user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             status text NOT NULL DEFAULT 'pendente',
             created_at text NOT NULL,
             resolved_at text NOT NULL DEFAULT '',
             resolved_by_user_id integer
-          )
-        `);
-        await db.execute(sql`
-          CREATE TABLE IF NOT EXISTS password_reset_tokens (
+          )`,
+          `CREATE TABLE IF NOT EXISTS password_reset_tokens (
             id serial PRIMARY KEY,
             user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             token_hash text NOT NULL UNIQUE,
             expires_at text NOT NULL,
             used_at text NOT NULL DEFAULT '',
             created_at text NOT NULL
-          )
-        `);
-        await db.execute(
-          sql`CREATE INDEX IF NOT EXISTS idx_password_reset_requests_status ON password_reset_requests (status, created_at)`
-        );
-        await db.execute(
-          sql`CREATE INDEX IF NOT EXISTS idx_password_reset_requests_user ON password_reset_requests (user_id, status)`
-        );
-        await db.execute(
-          sql`CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens (user_id, used_at)`
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_password_reset_requests_status ON password_reset_requests (status, created_at)`,
+          `CREATE INDEX IF NOT EXISTS idx_password_reset_requests_user ON password_reset_requests (user_id, status)`,
+          `CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens (user_id, used_at)`,
+        ]);
+        await grantRuntimeAccess(
+          ['users', 'password_reset_requests', 'password_reset_tokens'],
+          ['password_reset_requests_id_seq', 'password_reset_tokens_id_seq']
         );
         return true;
       } catch (error) {
@@ -2471,26 +2507,26 @@ let systemBackupSchemaPromise: Promise<boolean> | null = null;
 
 /**
  * Garante a tabela system_backups de forma idempotente (projeto sem
- * migrations). Nunca lança: em falha loga erro claro e retorna false.
- * É uma tabela nova, então CREATE TABLE IF NOT EXISTS não exige ser owner
- * das tabelas existentes.
+ * migrations). O DDL roda pela conexão administrativa
+ * (SQL_ADMIN_USER/SQL_ADMIN_PASSWORD) quando disponível: em produção o
+ * usuário de runtime não tem permissão de CREATE no schema public (42501).
+ * Nunca lança: em falha loga erro claro e retorna false.
  */
 export function ensureSystemBackupSchema(): Promise<boolean> {
   if (!systemBackupSchemaPromise) {
     systemBackupSchemaPromise = (async () => {
       try {
-        await db.execute(sql`
-          CREATE TABLE IF NOT EXISTS system_backups (
+        await executeDdl([
+          `CREATE TABLE IF NOT EXISTS system_backups (
             id serial PRIMARY KEY,
             created_at text NOT NULL,
             size_bytes integer NOT NULL DEFAULT 0,
             checksum text NOT NULL DEFAULT '',
             payload text NOT NULL
-          )
-        `);
-        await db.execute(
-          sql`CREATE INDEX IF NOT EXISTS idx_system_backups_created ON system_backups (created_at)`
-        );
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_system_backups_created ON system_backups (created_at)`,
+        ]);
+        await grantRuntimeAccess(['system_backups'], ['system_backups_id_seq']);
         return true;
       } catch (error) {
         console.error(

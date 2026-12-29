@@ -599,19 +599,29 @@ async function grantRuntimeAccess(
  */
 /**
  * Lista os objetos de recuperação de senha que ainda não existem (colunas de
- * users e tabelas password_reset_* no schema public), via information_schema
- * pela conexão de runtime. Lança se a própria verificação falhar.
+ * users e tabelas password_reset_* no schema public), via pg_catalog pela
+ * conexão de runtime. pg_catalog (e não information_schema) porque este
+ * último só mostra objetos sobre os quais o usuário tem privilégio: objetos
+ * criados por outro owner (ex.: cloudsql.UpdateSchema) ficariam invisíveis e
+ * seriam reportados como faltantes mesmo existindo. Lança se a própria
+ * verificação falhar.
  */
 async function findMissingPasswordRecoveryObjects(): Promise<string[]> {
   const columnRows = await queryRuntime<{ column_name: string }>(
-    `SELECT column_name FROM information_schema.columns
-      WHERE table_schema = 'public' AND table_name = 'users'
-        AND column_name IN ('recovery_email', 'must_change_password')`
+    `SELECT a.attname AS column_name
+       FROM pg_catalog.pg_attribute a
+       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = 'users'
+        AND a.attname IN ('recovery_email', 'must_change_password')
+        AND a.attnum > 0 AND NOT a.attisdropped`
   );
   const tableRows = await queryRuntime<{ table_name: string }>(
-    `SELECT table_name FROM information_schema.tables
-      WHERE table_schema = 'public'
-        AND table_name IN ('password_reset_requests', 'password_reset_tokens')`
+    `SELECT c.relname AS table_name
+       FROM pg_catalog.pg_class c
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'r'
+        AND c.relname IN ('password_reset_requests', 'password_reset_tokens')`
   );
   const present = new Set([
     ...columnRows.map((row) => `users.${row.column_name}`),
@@ -629,6 +639,13 @@ export function ensurePasswordRecoverySchema(): Promise<boolean> {
   if (!passwordRecoverySchemaPromise) {
     passwordRecoverySchemaPromise = (async () => {
       try {
+        // Check-first: se tudo já existe, não tenta DDL. ALTER/CREATE
+        // IF NOT EXISTS ainda exige ownership e falharia com 42501 para o
+        // usuário de runtime, gerando aviso falso a cada subida.
+        const alreadyComplete = await findMissingPasswordRecoveryObjects()
+          .then((missing) => missing.length === 0)
+          .catch(() => false);
+        if (alreadyComplete) return true;
         await executeDdl([
           `ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_email text NOT NULL DEFAULT ''`,
           `ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false`,
@@ -2700,12 +2717,18 @@ async function grantSystemBackupAccess(table: SystemBackupTable): Promise<void> 
 
 /** Qual tabela de backups já existe (public tem preferência), ou null. */
 async function discoverSystemBackupTable(): Promise<SystemBackupTable | null> {
-  const rows = await queryRuntime<{ public_table: string | null; fallback_table: string | null }>(
-    `SELECT to_regclass('public.system_backups')::text AS public_table,
-            to_regclass('bdt_backups.system_backups')::text AS fallback_table`
+  // pg_catalog em vez de to_regclass: enxerga a tabela mesmo quando ela foi
+  // criada por outro owner e o runtime tem privilégios limitados nela.
+  const rows = await queryRuntime<{ qualified_name: string }>(
+    `SELECT n.nspname || '.' || c.relname AS qualified_name
+       FROM pg_catalog.pg_class c
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relname = 'system_backups' AND c.relkind = 'r'
+        AND n.nspname IN ('public', 'bdt_backups')`
   );
-  if (rows[0]?.public_table) return 'public.system_backups';
-  if (rows[0]?.fallback_table) return 'bdt_backups.system_backups';
+  const found = new Set(rows.map((row) => row.qualified_name));
+  if (found.has('public.system_backups')) return 'public.system_backups';
+  if (found.has('bdt_backups.system_backups')) return 'bdt_backups.system_backups';
   return null;
 }
 
@@ -2748,7 +2771,7 @@ export function ensureSystemBackupSchema(): Promise<boolean> {
           await executeDdl([
             `CREATE INDEX IF NOT EXISTS idx_system_backups_created ON ${existing} (created_at)`,
           ]).catch(() => undefined);
-          await grantSystemBackupAccess(existing);
+          await grantSystemBackupAccess(existing).catch(() => undefined);
           return true;
         }
         try {
@@ -2763,7 +2786,7 @@ export function ensureSystemBackupSchema(): Promise<boolean> {
           const afterFailure = await discoverSystemBackupTable().catch(() => null);
           if (afterFailure) {
             resolvedSystemBackupTable = afterFailure;
-            await grantSystemBackupAccess(afterFailure);
+            await grantSystemBackupAccess(afterFailure).catch(() => undefined);
             return true;
           }
           await createFallbackSystemBackupTable();
@@ -2775,6 +2798,15 @@ export function ensureSystemBackupSchema(): Promise<boolean> {
           return true;
         }
       } catch (error) {
+        // 42501 com a tabela já existente (criada por outro owner) não é
+        // falha: usa a tabela e segue sem aviso falso.
+        if (pgErrorCode(error) === '42501') {
+          const existing = await discoverSystemBackupTable().catch(() => null);
+          if (existing) {
+            resolvedSystemBackupTable = existing;
+            return true;
+          }
+        }
         console.error(
           'Falha ao garantir a tabela system_backups. O servidor continua no ar, ' +
             'mas o backup automático do servidor ficará indisponível até isso ser corrigido:',

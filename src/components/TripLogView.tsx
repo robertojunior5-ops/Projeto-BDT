@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { ScreenBanner } from './ScreenBanner';
+import { CHECKLIST_SECTIONS, TIRE_COLUMNS, TIRE_ROWS } from '../data/bdtSchema';
 import type {
   BulletinTrip,
   TrafficBulletin,
@@ -83,6 +84,21 @@ export const TripLogView = forwardRef<TripLogHandle, TripLogViewProps>(function 
   const isFinalized = bulletin.status === 'finalizado';
   const canEditFinalized = userRole === 'admin' || userRole === 'gestor';
   const isLocked = isFinalized && !(canEditFinalized && isEditingFinalized);
+
+  // Alerta de inspeção (registrado no boletim): some só após preencher e salvar.
+  const totalInspectionItems =
+    CHECKLIST_SECTIONS.reduce((acc, section) => acc + section.items.length, 0) +
+    TIRE_ROWS.length * TIRE_COLUMNS.length;
+  const checkedInspectionItems =
+    Object.values(bulletin.checklist).filter((v) => v !== '').length +
+    TIRE_ROWS.reduce(
+      (acc, row) =>
+        acc +
+        TIRE_COLUMNS.filter((column) => Boolean(bulletin.tires[`${row.id}_${column.key}`])).length,
+      0
+    );
+  const inspectionCompleteLocally = checkedInspectionItems >= totalInspectionItems;
+  const showInspectionAlert = !bulletin.inspectionDone;
 
   const formSectionRef = useRef<HTMLElement | null>(null);
 
@@ -347,6 +363,60 @@ export const TripLogView = forwardRef<TripLogHandle, TripLogViewProps>(function 
         title="Registro dos Deslocamentos do Dia"
         subtitle="Rotas, horários e quilometragem de cada viagem."
       />
+      {showInspectionAlert && (
+        <section
+          role="alert"
+          className="rounded-3xl border border-amber-400/50 bg-amber-500/10 p-4 sm:p-5 shadow-lg no-print"
+        >
+          <div className="flex items-start gap-3">
+            <span className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-500 shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold tracking-tight">
+                {inspectionCompleteLocally
+                  ? 'Inspeção preenchida — salve o boletim para concluir'
+                  : 'A inspeção do veículo não foi realizada'}
+              </h2>
+              <p className="mt-0.5 text-sm bdt-text-secondary">
+                {inspectionCompleteLocally
+                  ? 'Todos os itens foram marcados. Clique em Salvar Boletim e este alerta some do boletim.'
+                  : `Este alerta fica registrado neste boletim até a inspeção ser preenchida e salva. Progresso: ${checkedInspectionItems}/${totalInspectionItems} itens.`}
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="trip-inspection-plate" className="block text-xs font-semibold bdt-text-secondary mb-1">
+                Placa do veículo
+              </label>
+              <input
+                id="trip-inspection-plate"
+                type="text"
+                value={bulletin.plate}
+                disabled={isLocked}
+                onChange={(e) => onChangeBulletin((prev) => ({ ...prev, plate: e.target.value.toUpperCase() }))}
+                placeholder="ABC-1D23"
+                className="w-full px-3 py-2 font-mono uppercase bdt-input rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="trip-inspection-date" className="block text-xs font-semibold bdt-text-secondary mb-1">
+                Data da inspeção
+              </label>
+              <input
+                id="trip-inspection-date"
+                type="date"
+                value={bulletin.date}
+                disabled={isLocked}
+                onChange={(e) => onChangeBulletin((prev) => ({ ...prev, date: e.target.value }))}
+                className="w-full px-3 py-2 font-mono bdt-input rounded-md"
+              />
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 no-print">
         <div>

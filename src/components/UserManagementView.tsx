@@ -12,6 +12,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { ScreenBanner } from './ScreenBanner';
 import { authFetch, formatRoleLabel } from '../lib/authClient';
 import type { AccountUser, PasswordResetRequestItem, UserRole } from '../types';
 
@@ -366,6 +367,13 @@ export function UserManagementView({ currentUserId }: UserManagementViewProps) {
 
   return (
     <div className="space-y-6">
+      <ScreenBanner
+        image="/images/contas-frota.webp"
+        alt="Equipe de motoristas e gestores junto aos veículos da frota"
+        eyebrow="Contas e Acessos"
+        title="Equipe da Frota"
+        subtitle="Motoristas, gestores e administradores do sistema."
+      />
       <div>
         <div className="text-xs font-medium bdt-text-muted">
           Administração de Segurança e Perfis

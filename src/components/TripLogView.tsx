@@ -16,6 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ScreenBanner } from './ScreenBanner';
 import type {
   BulletinTrip,
   TrafficBulletin,
@@ -339,6 +340,13 @@ export const TripLogView = forwardRef<TripLogHandle, TripLogViewProps>(function 
 
   return (
     <div className="space-y-6">
+      <ScreenBanner
+        image="/images/deslocamentos-frota.webp"
+        alt="Veículo da frota em rodovia costeira ao entardecer"
+        eyebrow="Deslocamentos"
+        title="Registro dos Deslocamentos do Dia"
+        subtitle="Rotas, horários e quilometragem de cada viagem."
+      />
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 no-print">
         <div>

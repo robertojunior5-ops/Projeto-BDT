@@ -69,6 +69,8 @@ export interface TrafficBulletin {
   observations: string;
   fleetManagerSignature: string;
   fleetReleased: FleetReleaseStatus;
+  /** Inspeção completa e salva (alerta some quando true). */
+  inspectionDone?: boolean;
   notReleasedReason: string;
   residenceAddress: string;
   residenceDepartureTime: string;

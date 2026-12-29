@@ -83,6 +83,7 @@ export const bulletins = pgTable(
     observations: text('observations').notNull().default(''),
     fleetManagerSignature: text('fleet_manager_signature').notNull().default(''),
     fleetReleased: text('fleet_released').notNull().default('pendente'),
+    inspectionDone: boolean('inspection_done').notNull().default(false),
     notReleasedReason: text('not_released_reason').notNull().default(''),
     residenceAddress: text('residence_address').notNull().default(''),
     residenceDepartureTime: text('residence_departure_time').notNull().default(''),

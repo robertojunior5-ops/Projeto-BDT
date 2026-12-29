@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Edit3, History, Printer, Save, X } from 'lucide-react';
+import { AlertTriangle, Check, Edit3, History, Printer, Save, X } from 'lucide-react';
 import {
   CHECKLIST_SECTIONS,
   SECTOR_OPTIONS,
@@ -16,6 +16,7 @@ import type {
   VehiclePhotoView,
 } from '../types';
 import { FuelGauge } from './FuelGauge';
+import { ScreenBanner } from './ScreenBanner';
 import { VehicleDiagrams } from './VehicleDiagrams';
 
 interface InspectionChecklistViewProps {
@@ -174,12 +175,30 @@ export function InspectionChecklistView({
 
   const totalItems = CHECKLIST_SECTIONS.reduce((acc, s) => acc + s.items.length, 0);
   const checkedCount = Object.values(bulletin.checklist).filter((v) => v !== '').length;
+  const totalTireItems = TIRE_ROWS.length * TIRE_COLUMNS.length;
+  const checkedTireCount = TIRE_ROWS.reduce(
+    (acc, row) =>
+      acc + TIRE_COLUMNS.filter((column) => Boolean(bulletin.tires[`${row.id}_${column.key}`])).length,
+    0
+  );
+  const inspectionCompleteLocally =
+    checkedCount >= totalItems && checkedTireCount >= totalTireItems;
+  // Alerta registrado no boletim: some somente após preencher tudo E salvar
+  // (inspectionDone é gravado no banco pelo servidor nesse momento).
+  const showInspectionAlert = !bulletin.inspectionDone;
   const damagedCount =
     Object.values(bulletin.checklist).filter((v) => v === 'A').length +
     Object.values(bulletin.tires).filter((v) => v === 'A').length;
 
   return (
     <div className="space-y-6">
+      <ScreenBanner
+        image="/images/inspecao-frota.webp"
+        alt="Inspetor conferindo veículo da frota com tablet"
+        eyebrow="Inspeção Veicular"
+        title="Check List de Inspeção"
+        subtitle="Confira cada item antes de liberar o veículo para a rua."
+      />
       {/* Header & Action Bar */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 no-print">
         <div>
@@ -259,6 +278,60 @@ export function InspectionChecklistView({
           )}
         </div>
       </div>
+
+      {showInspectionAlert && (
+        <section
+          role="alert"
+          className="rounded-3xl border border-amber-400/50 bg-amber-500/10 p-4 sm:p-5 shadow-lg no-print"
+        >
+          <div className="flex items-start gap-3">
+            <span className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-500 shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold tracking-tight">
+                {inspectionCompleteLocally
+                  ? 'Inspeção preenchida — salve o boletim para concluir'
+                  : 'A inspeção do veículo não foi realizada'}
+              </h2>
+              <p className="mt-0.5 text-sm bdt-text-secondary">
+                {inspectionCompleteLocally
+                  ? 'Todos os itens foram marcados. Clique em Salvar Boletim e este alerta some do boletim.'
+                  : `Este alerta fica registrado neste boletim até a inspeção ser preenchida e salva. Progresso: ${checkedCount + checkedTireCount}/${totalItems + totalTireItems} itens.`}
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="inspection-plate" className="block text-xs font-semibold bdt-text-secondary mb-1">
+                Placa do veículo
+              </label>
+              <input
+                id="inspection-plate"
+                type="text"
+                value={bulletin.plate}
+                disabled={isLocked}
+                onChange={(e) => setField('plate', e.target.value.toUpperCase())}
+                placeholder="ABC-1D23"
+                className="w-full px-3 py-2 font-mono uppercase bdt-input rounded-md"
+              />
+            </div>
+            <div>
+              <label htmlFor="inspection-date" className="block text-xs font-semibold bdt-text-secondary mb-1">
+                Data da inspeção
+              </label>
+              <input
+                id="inspection-date"
+                type="date"
+                value={bulletin.date}
+                disabled={isLocked}
+                onChange={(e) => setField('date', e.target.value)}
+                className="w-full px-3 py-2 font-mono bdt-input rounded-md"
+              />
+            </div>
+          </div>
+        </section>
+      )}
 
       {saveFeedback && (
         <div className="bdt-panel-subtle px-4 py-3 rounded-md text-xs no-print">

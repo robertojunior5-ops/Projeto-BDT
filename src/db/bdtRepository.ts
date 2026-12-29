@@ -22,6 +22,7 @@ import type {
   UserRole,
   VehiclePerimeterPhotos,
 } from '../types.ts';
+import { CHECKLIST_SECTIONS, TIRE_COLUMNS, TIRE_ROWS } from '../data/bdtSchema.ts';
 import {
   db,
   executeDdl,
@@ -106,6 +107,21 @@ function safeParseVehiclePhotos(raw: string): VehiclePerimeterPhotos {
   }
 }
 
+
+/** Inspeção completa = todos os itens do checklist e dos pneus marcados. */
+export function isInspectionComplete(
+  checklist: Record<string, string>,
+  tires: Record<string, string>
+): boolean {
+  const checklistOk = CHECKLIST_SECTIONS.every((section) =>
+    section.items.every((item) => Boolean(checklist[item.id]))
+  );
+  const tiresOk = TIRE_ROWS.every((row) =>
+    TIRE_COLUMNS.every((column) => Boolean(tires[`${row.id}_${column.key}`]))
+  );
+  return checklistOk && tiresOk;
+}
+
 export function rowToBulletin(row: BulletinRow, ownerUid = '') {
   return {
     id: row.id,
@@ -126,6 +142,12 @@ export function rowToBulletin(row: BulletinRow, ownerUid = '') {
     refueledLiters: Number(row.refueledLiters) || 0,
     tires: safeParseCheckMap(row.tiresJson),
     checklist: safeParseCheckMap(row.checklistJson),
+    inspectionDone:
+      Boolean((row as { inspectionDone?: boolean }).inspectionDone) ||
+      isInspectionComplete(
+        safeParseCheckMap(row.checklistJson),
+        safeParseCheckMap(row.tiresJson)
+      ),
     vehiclePhotos: safeParseVehiclePhotos(row.vehiclePhotosJson),
     observations: row.observations,
     fleetManagerSignature: row.fleetManagerSignature,
@@ -214,6 +236,7 @@ export interface SanitizedBulletinPayload {
   observations: string;
   fleetManagerSignature: string;
   fleetReleased: 'pendente' | 'liberado' | 'nao_liberado';
+  inspectionDone: boolean;
   notReleasedReason: string;
   residenceAddress: string;
   residenceDepartureTime: string;
@@ -1052,6 +1075,7 @@ export async function createBulletinWithTrips(
           observations: payload.observations,
           fleetManagerSignature: canApproveFleet ? payload.fleetManagerSignature : '',
           fleetReleased: canApproveFleet ? payload.fleetReleased : 'pendente',
+          inspectionDone: payload.inspectionDone,
           notReleasedReason: canApproveFleet ? payload.notReleasedReason : '',
           residenceAddress: payload.residenceAddress,
           residenceDepartureTime: payload.residenceDepartureTime,
@@ -1170,6 +1194,7 @@ export async function updateBulletinDraftForUser(
             ? payload.fleetManagerSignature
             : existing.fleetManagerSignature,
           fleetReleased: canApproveFleet ? payload.fleetReleased : existing.fleetReleased,
+          inspectionDone: payload.inspectionDone,
           notReleasedReason: canApproveFleet
             ? payload.notReleasedReason
             : existing.notReleasedReason,
@@ -1265,6 +1290,12 @@ export async function finalizeBulletinForUser(
           fleetReleased: canApproveFleet
             ? payload.fleetReleased ?? existing.fleetReleased
             : existing.fleetReleased,
+          inspectionDone:
+            payload.inspectionDone ??
+            isInspectionComplete(
+              safeParseCheckMap(payload.checklistJson ?? existing.checklistJson),
+              safeParseCheckMap(payload.tiresJson ?? existing.tiresJson)
+            ),
           notReleasedReason: canApproveFleet
             ? payload.notReleasedReason ?? existing.notReleasedReason
             : existing.notReleasedReason,

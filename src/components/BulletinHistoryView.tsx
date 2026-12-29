@@ -9,6 +9,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
+import { ScreenBanner } from './ScreenBanner';
 import type { AdminReportFilters, TrafficBulletin, UserRole } from '../types';
 
 interface BulletinHistoryViewProps {
@@ -107,6 +108,13 @@ export function BulletinHistoryView({
 
   return (
     <div className="space-y-6">
+      <ScreenBanner
+        image="/images/historico-frota.webp"
+        alt="Sala de controle com telas de mapas e registros da frota"
+        eyebrow="Histórico BDT"
+        title="Histórico de Boletins"
+        subtitle="Todos os boletins registrados, prontos para consulta e auditoria."
+      />
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-balance">

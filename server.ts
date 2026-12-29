@@ -44,6 +44,7 @@ import {
   listBulletinAuditLogsForUser,
   listBulletinsForUser,
   listTripsForUser,
+  isInspectionComplete,
   normalizeUserRole,
   queryAdminBulletinsReport,
   queryDailyVehicleTripsDashboard,
@@ -201,6 +202,8 @@ function sanitizeVehiclePhotos(input: unknown) {
 
 function buildBulletinPayload(body: Record<string, any>): SanitizedBulletinPayload {
   const refueled = Boolean(body.refueled);
+  const tires = sanitizeCheckMap(body.tires);
+  const checklist = sanitizeCheckMap(body.checklist);
   return {
     bulletinNumber: sanitizeText(body.bulletinNumber, 80) || `BDT-${Date.now()}`,
     date: sanitizeIsoDate(body.date),
@@ -215,8 +218,10 @@ function buildBulletinPayload(body: Record<string, any>): SanitizedBulletinPaylo
     fuelFinal: sanitizePercent(body.fuelFinal, 50),
     refueled,
     refueledLiters: refueled ? sanitizeNumber(body.refueledLiters, 0) : 0,
-    tiresJson: JSON.stringify(sanitizeCheckMap(body.tires)),
-    checklistJson: JSON.stringify(sanitizeCheckMap(body.checklist)),
+    tiresJson: JSON.stringify(tires),
+    checklistJson: JSON.stringify(checklist),
+    // Registrado no boletim: só vira true com checklist + pneus completos ao salvar.
+    inspectionDone: isInspectionComplete(checklist, tires),
     vehiclePhotosJson: JSON.stringify(sanitizeVehiclePhotos(body.vehiclePhotos)),
     observations: sanitizeText(body.observations, 2000),
     fleetManagerSignature: sanitizeText(body.fleetManagerSignature, 150),

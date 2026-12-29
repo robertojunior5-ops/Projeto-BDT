@@ -4,6 +4,7 @@ import type { AuthUser } from '../lib/authClient';
 import { formatRoleLabel } from '../lib/authClient';
 import type { AppThemeDefinition, AppThemeId } from '../lib/theme';
 import { BackupSection } from './BackupSection';
+import { ScreenBanner } from './ScreenBanner';
 
 interface SettingsViewProps {
   user: AuthUser;
@@ -86,6 +87,13 @@ export function SettingsView({
 
   return (
     <div className="space-y-6">
+      <ScreenBanner
+        image="/images/login-frota.webp"
+        alt="Pátio da frota ao amanhecer com o Rio de Janeiro ao fundo"
+        eyebrow="Configurações"
+        title="Aparência e Segurança"
+        subtitle="Tema, modo claro/escuro, backup e sua conta."
+      />
       <div>
         <div className="text-xs font-medium bdt-text-muted">
           Preferências Visuais e Sessão

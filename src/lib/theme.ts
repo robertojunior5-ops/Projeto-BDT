@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 export type AppThemeId =
+  | 'frota-prime'
   | 'grafite-azul'
   | 'central-operacoes'
   | 'azul-marinho-vidro'
@@ -21,12 +22,26 @@ export interface AppThemeDefinition {
   };
 }
 
-export const THEME_STORAGE_KEY = 'bdt_theme_id';
+// v2: a repaginada Frota Prime vira o padrão para todos na primeira abertura.
+export const THEME_STORAGE_KEY = 'bdt_theme_id_v2';
 export const LAST_DARK_THEME_STORAGE_KEY = 'bdt_last_dark_theme_id';
-export const DEFAULT_THEME_ID: AppThemeId = 'claro-moderno';
-export const DEFAULT_DARK_THEME_ID: AppThemeId = 'grafite-azul';
+export const DEFAULT_THEME_ID: AppThemeId = 'frota-prime';
+export const DEFAULT_DARK_THEME_ID: AppThemeId = 'frota-prime';
 
 export const APP_THEMES: AppThemeDefinition[] = [
+  {
+    id: 'frota-prime',
+    name: 'Frota Prime',
+    mode: 'dark',
+    description: 'Azul-marinho premium com vidro fosco, brilho ciano e cartões flutuantes.',
+    swatch: {
+      bg: '#071426',
+      bgSecondary: '#0a2e4a',
+      panel: 'rgba(13, 38, 66, 0.72)',
+      text: '#e6f2ff',
+      accent: '#22d3ee',
+    },
+  },
   {
     id: 'grafite-azul',
     name: 'Grafite Azul',

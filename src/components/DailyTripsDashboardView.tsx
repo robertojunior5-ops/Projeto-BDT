@@ -1042,6 +1042,24 @@ export function DailyTripsDashboardView({
 
   return (
     <div className="space-y-6">
+      <figure className="relative h-36 sm:h-48 overflow-hidden rounded-3xl border bdt-border shadow-lg">
+        <img
+          src="/images/dashboard-frota.webp"
+          alt="Vista aérea do pátio da frota ao entardecer"
+          className="absolute inset-0 h-full w-full object-cover"
+          loading="lazy"
+        />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#071426]/85 via-[#071426]/35 to-transparent" />
+        <figcaption className="absolute bottom-4 left-5 right-5 text-white">
+          <span className="inline-flex items-center gap-2 rounded-full bg-cyan-400/20 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-cyan-100 ring-1 ring-cyan-300/40 backdrop-blur">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            Operação da frota
+          </span>
+          <span className="mt-2 block text-lg sm:text-2xl font-bold tracking-tight">
+            Dashboard de Deslocamentos
+          </span>
+        </figcaption>
+      </figure>
       {/* Page Title & Date Controls */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>

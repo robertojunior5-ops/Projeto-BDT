@@ -774,14 +774,24 @@ function AppShell() {
             <button
               type="button"
               onClick={() => navigateToTab('inspecao')}
-              className="text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0 truncate min-h-[44px] inline-flex items-center"
-              style={{ color: 'var(--accent-soft-text)' }}
+              className="whitespace-nowrap shrink-0 truncate min-h-[44px] inline-flex items-center gap-2.5"
+              aria-label="Boletim Diário de Tráfego — início"
             >
-              Boletim Diário de Tráfego
+              <span className="bdt-logo-badge inline-flex items-center justify-center w-9 h-9 text-[13px] shrink-0">
+                BDT
+              </span>
+              <span className="text-left leading-tight">
+                <span className="block text-base sm:text-lg font-bold tracking-tight">
+                  Boletim Diário de Tráfego
+                </span>
+                <span className="hidden sm:block text-[11px] font-medium bdt-text-muted">
+                  IATR Gestão em Frotas
+                </span>
+              </span>
             </button>
 
             {user && (
-              <nav className="hidden lg:flex items-center gap-4 xl:gap-6 text-sm font-medium">
+              <nav className="hidden lg:flex items-center gap-1 xl:gap-2 text-sm font-medium">
                 {navItems.map((item) => {
                   const isActive = activeTab === item.id;
                   return (
@@ -789,11 +799,12 @@ function AppShell() {
                       key={item.id}
                       type="button"
                       onClick={() => navigateToTab(item.id)}
-                      className="py-1 transition-colors whitespace-nowrap shrink-0 border-b-2"
+                      className={`bdt-nav-pill whitespace-nowrap shrink-0 ${
+                        isActive ? 'bdt-nav-pill-active' : ''
+                      }`}
                       style={{
                         color: isActive ? 'var(--accent-soft-text)' : 'var(--text-secondary)',
-                        borderColor: isActive ? 'var(--accent)' : 'transparent',
-                        fontWeight: isActive ? 600 : 500,
+                        fontWeight: isActive ? 700 : 500,
                       }}
                     >
                       {item.label}
@@ -831,10 +842,30 @@ function AppShell() {
 
         {!user ? (
           <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex items-center justify-center">
-            <div className="max-w-md w-full bdt-panel rounded-lg p-5 sm:p-7 space-y-6">
+            <div className="max-w-lg w-full bdt-panel rounded-3xl p-5 sm:p-8 space-y-6 overflow-hidden">
+              <figure className="relative -mx-5 -mt-5 sm:-mx-8 sm:-mt-8 mb-1 h-44 sm:h-52 overflow-hidden">
+                <img
+                  src="/images/login-frota.webp"
+                  alt="Frota de veículos em pátio ao amanhecer, com o Rio de Janeiro ao fundo"
+                  className="absolute inset-0 h-full w-full object-cover"
+                  loading="eager"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#071426]/90 via-[#071426]/25 to-transparent" />
+                <figcaption className="absolute bottom-3 left-5 right-5 text-white">
+                  <span className="block text-sm font-bold tracking-tight">Sua frota, sob controle.</span>
+                  <span className="block text-xs text-cyan-100/85">Boletins, inspeções e deslocamentos em um só lugar.</span>
+                </figcaption>
+              </figure>
               <div>
-                <div className="text-xs font-medium bdt-text-muted">IATR Gestão em Frotas</div>
-                <h1 className="mt-1 text-xl font-bold tracking-tight">
+                <div className="flex items-center gap-3">
+                  <span className="bdt-logo-badge inline-flex items-center justify-center w-11 h-11 text-sm shrink-0">
+                    BDT
+                  </span>
+                  <div className="text-xs font-semibold uppercase tracking-widest bdt-text-muted">
+                    IATR Gestão em Frotas
+                  </div>
+                </div>
+                <h1 className="mt-4 text-2xl font-bold tracking-tight">
                   {authMode === 'forgot'
                     ? 'Esqueci minha senha'
                     : authMode === 'reset'
@@ -1132,7 +1163,7 @@ function AppShell() {
             {/* Main Content */}
             {mustChangePassword ? (
               <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex items-center justify-center">
-                <div className="max-w-md w-full bdt-panel rounded-lg p-5 sm:p-7 space-y-6">
+                <div className="max-w-md w-full bdt-panel rounded-3xl p-6 sm:p-8 space-y-6">
                   <div>
                     <div className="text-xs font-medium bdt-text-muted">IATR Gestão em Frotas</div>
                     <h1 className="mt-1 text-xl font-bold tracking-tight">
@@ -1359,7 +1390,13 @@ function AppShell() {
                         color: isActive ? 'var(--accent-soft-text)' : 'var(--text-muted)',
                       }}
                     >
-                      <Icon className="w-5 h-5 shrink-0" />
+                      <span
+                        className={`inline-flex items-center justify-center w-11 h-7 rounded-full transition-colors ${
+                          isActive ? 'bdt-nav-pill-active' : ''
+                        }`}
+                      >
+                        <Icon className="w-5 h-5 shrink-0" />
+                      </span>
                       <span className="text-[11px] font-medium leading-none truncate max-w-full">
                         {item.shortLabel}
                       </span>

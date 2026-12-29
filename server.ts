@@ -21,7 +21,9 @@ import {
   createPasswordResetToken,
   ensurePasswordRecoverySchema,
   ensureSystemBackupSchema,
+  getLastServerBackupAlertAt,
   getLatestServerBackup,
+  recordServerBackupAlertSent,
   getServerBackupPayload,
   insertServerBackup,
   listServerBackups,
@@ -44,7 +46,6 @@ import {
   listBulletinAuditLogsForUser,
   listBulletinsForUser,
   listTripsForUser,
-  isInspectionComplete,
   normalizeUserRole,
   queryAdminBulletinsReport,
   queryDailyVehicleTripsDashboard,
@@ -202,8 +203,6 @@ function sanitizeVehiclePhotos(input: unknown) {
 
 function buildBulletinPayload(body: Record<string, any>): SanitizedBulletinPayload {
   const refueled = Boolean(body.refueled);
-  const tires = sanitizeCheckMap(body.tires);
-  const checklist = sanitizeCheckMap(body.checklist);
   return {
     bulletinNumber: sanitizeText(body.bulletinNumber, 80) || `BDT-${Date.now()}`,
     date: sanitizeIsoDate(body.date),
@@ -218,10 +217,8 @@ function buildBulletinPayload(body: Record<string, any>): SanitizedBulletinPaylo
     fuelFinal: sanitizePercent(body.fuelFinal, 50),
     refueled,
     refueledLiters: refueled ? sanitizeNumber(body.refueledLiters, 0) : 0,
-    tiresJson: JSON.stringify(tires),
-    checklistJson: JSON.stringify(checklist),
-    // Registrado no boletim: só vira true com checklist + pneus completos ao salvar.
-    inspectionDone: isInspectionComplete(checklist, tires),
+    tiresJson: JSON.stringify(sanitizeCheckMap(body.tires)),
+    checklistJson: JSON.stringify(sanitizeCheckMap(body.checklist)),
     vehiclePhotosJson: JSON.stringify(sanitizeVehiclePhotos(body.vehiclePhotos)),
     observations: sanitizeText(body.observations, 2000),
     fleetManagerSignature: sanitizeText(body.fleetManagerSignature, 150),
@@ -851,6 +848,9 @@ app.get('/api/admin/bulletins/report', requireAuth, async (req: AuthRequest, res
 // tabela system_backups, com retenção dos últimos 14. Sem ator humano, não
 // grava em audit_logs (que exige ator real); falhas vão para o log do
 // servidor e, no máximo 1x/dia, para um e-mail de alerta ao administrador.
+// O limite de alertas é persistente (tabela backup_alert_state, no mesmo
+// schema dos backups) para valer entre instâncias e republicações, com o
+// limite em memória apenas como fallback.
 
 const SERVER_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const SERVER_BACKUP_RETENTION = 14;
@@ -859,6 +859,27 @@ const SERVER_BACKUP_CHECK_MS = 60 * 60 * 1000;
 let serverBackupInFlight = false;
 let serverBackupLastAlertAtMs = 0;
 let serverBackupWeakKeyWarned = false;
+let serverBackupDevelopmentNoticeLogged = false;
+
+/**
+ * A instância de preview/desenvolvimento do AI Studio usa um banco separado
+ * (cloud_sql_development_database), onde o usuário pode não ter permissão
+ * para criar o schema dos backups. Esse ambiente não deve gerar backup
+ * agendado nem e-mail de alerta como se fosse produção; falhas manuais
+ * continuam visíveis na tela e no log local.
+ */
+function isDevelopmentDatabase(): boolean {
+  return /development/i.test(process.env.SQL_DB_NAME || '');
+}
+
+function logServerBackupDisabledInDevelopment(): void {
+  if (serverBackupDevelopmentNoticeLogged) return;
+  serverBackupDevelopmentNoticeLogged = true;
+  console.log(
+    'Backup automático do servidor desativado em ambiente de desenvolvimento ' +
+      '(SQL_DB_NAME contém "development"); alertas por e-mail também estão desativados.'
+  );
+}
 
 function serverBackupSecret(): string {
   const dedicated = process.env.BACKUP_ENCRYPTION_KEY?.trim();
@@ -984,34 +1005,127 @@ function buildServerBackupEnvelope(snapshot: FullSystemSnapshot, exportedAt: str
   };
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** Horário legível em pt-BR (America/Sao_Paulo) a partir de um ISO/ms. */
+function formatBackupAlertDateTime(value: string | number): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(date);
+}
+
+/**
+ * Alerta de falha do backup do servidor por e-mail, no máximo 1x/dia.
+ *
+ * Antes de enviar: (1) reconsulta o último backup — se outra instância já
+ * fez um backup com menos de 24h, não alerta (corrida/transiente); (2)
+ * consulta o limite persistente em backup_alert_state — se já houve alerta
+ * nas últimas 24h (de qualquer instância), não envia. Se a tabela de estado
+ * estiver indisponível, cai para o limite em memória desta instância, sem
+ * bloquear o alerta. Ao enviar, atualiza memória e registro persistente.
+ */
 async function maybeSendServerBackupFailureAlert(error: unknown): Promise<void> {
-  const now = Date.now();
-  if (now - serverBackupLastAlertAtMs < SERVER_BACKUP_INTERVAL_MS) return;
+  if (isDevelopmentDatabase()) {
+    logServerBackupDisabledInDevelopment();
+    console.warn(
+      'Alerta de falha de backup suprimido em desenvolvimento; erro registrado apenas localmente:',
+      error instanceof Error ? error.message : error
+    );
+    return;
+  }
   const toEmail = (process.env.ADMIN_RECOVERY_EMAIL || '').trim().toLowerCase();
   if (!isValidEmailFormat(toEmail)) return;
+  const now = Date.now();
+  if (now - serverBackupLastAlertAtMs < SERVER_BACKUP_INTERVAL_MS) return;
   try {
-    const latest = await getLatestServerBackup().catch(() => null);
+    // Reconsulta: a falha pode ter sido transitória ou de uma instância que
+    // não enxergava o backup que outra já tinha criado.
+    let latest: Awaited<ReturnType<typeof getLatestServerBackup>> = null;
+    let latestLookupFailed = false;
+    try {
+      latest = await getLatestServerBackup();
+    } catch (lookupError) {
+      latestLookupFailed = true;
+      console.warn(
+        'Não foi possível consultar o último backup do servidor antes do alerta:',
+        lookupError instanceof Error ? lookupError.message : lookupError
+      );
+    }
     const latestMs = latest ? Date.parse(latest.createdAt) : 0;
-    // Só alerta se não há sucesso recente: falha isolada com backup de
-    // ontem válido não precisa acordar ninguém.
     if (latest && Number.isFinite(latestMs) && now - latestMs < SERVER_BACKUP_INTERVAL_MS) {
+      console.log(
+        'Alerta de falha de backup suprimido: já existe backup do servidor ' +
+          `recente (id ${latest.id}, ${latest.createdAt}).`
+      );
       return;
     }
-    const message = error instanceof Error ? error.message : String(error);
+    // Limite persistente (vale entre instâncias/republicações).
+    try {
+      const lastAlertAt = await getLastServerBackupAlertAt();
+      const lastAlertMs = lastAlertAt ? Date.parse(lastAlertAt) : 0;
+      if (lastAlertAt && Number.isFinite(lastAlertMs) && now - lastAlertMs < SERVER_BACKUP_INTERVAL_MS) {
+        serverBackupLastAlertAtMs = lastAlertMs;
+        console.log(
+          'Alerta de falha de backup suprimido: já houve alerta nas últimas ' +
+            `24h (último em ${lastAlertAt}).`
+        );
+        return;
+      }
+    } catch (stateError) {
+      console.warn(
+        'Tabela de estado do alerta de backup indisponível; usando apenas o ' +
+          'limite em memória desta instância:',
+        stateError instanceof Error ? stateError.message : stateError
+      );
+    }
+    const message = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+    const failureAt = formatBackupAlertDateTime(now);
+    const lastSuccess = latest
+      ? `${formatBackupAlertDateTime(latest.createdAt)} (id ${latest.id})`
+      : latestLookupFailed
+        ? 'não foi possível consultar'
+        : 'nenhum registrado';
     await sendBrevoEmail({
       toEmail,
       subject: 'Falha no backup automático — Boletim Diário de Tráfego',
       textContent:
         'O backup automático do servidor do Boletim Diário de Tráfego falhou.\n\n' +
-        `Último backup do servidor com sucesso: ${latest ? latest.createdAt : 'nenhum registrado'}.\n` +
-        `Erro: ${message.slice(0, 300)}\n\n` +
-        'Verifique os logs do servidor e a tela de Backup do sistema.',
+        `Horário da falha: ${failureAt} (America/Sao_Paulo).\n` +
+        `Último backup do servidor com sucesso: ${lastSuccess}.\n` +
+        `Erro: ${message}\n\n` +
+        'Verifique os logs do servidor e a tela de Backup do sistema. ' +
+        'Este alerta é enviado no máximo uma vez por dia.',
       htmlContent:
         '<p>O backup automático do servidor do <strong>Boletim Diário de Tráfego</strong> falhou.</p>' +
-        `<p>Último backup do servidor com sucesso: ${latest ? latest.createdAt : 'nenhum registrado'}.</p>` +
-        '<p>Verifique os logs do servidor e a tela de Backup do sistema.</p>',
+        `<p>Horário da falha: ${escapeHtml(failureAt)} (America/Sao_Paulo).</p>` +
+        `<p>Último backup do servidor com sucesso: ${escapeHtml(lastSuccess)}.</p>` +
+        `<p>Erro: ${escapeHtml(message)}</p>` +
+        '<p>Verifique os logs do servidor e a tela de Backup do sistema. ' +
+        'Este alerta é enviado no máximo uma vez por dia.</p>',
     });
     serverBackupLastAlertAtMs = now;
+    await recordServerBackupAlertSent(new Date(now).toISOString()).catch((recordError) =>
+      console.warn(
+        'Alerta de backup enviado, mas não foi possível registrar o envio ' +
+          'na tabela backup_alert_state:',
+        recordError instanceof Error ? recordError.message : recordError
+      )
+    );
   } catch (alertError) {
     console.error(
       'Falha ao enviar e-mail de alerta do backup do servidor:',
@@ -1027,6 +1141,10 @@ async function maybeSendServerBackupFailureAlert(error: unknown): Promise<void> 
  * (agendador).
  */
 async function runServerBackupIfDue(force = false) {
+  if (!force && isDevelopmentDatabase()) {
+    logServerBackupDisabledInDevelopment();
+    return null;
+  }
   if (serverBackupInFlight) {
     if (force) {
       throw new DomainError(409, 'Já existe um backup do servidor em andamento.');
@@ -1069,6 +1187,10 @@ async function runServerBackupIfDue(force = false) {
 }
 
 function scheduleServerBackups(): void {
+  if (isDevelopmentDatabase()) {
+    logServerBackupDisabledInDevelopment();
+    return;
+  }
   const check = () => {
     void runServerBackupIfDue(false).catch(async (error) => {
       console.error(
